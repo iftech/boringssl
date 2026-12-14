@@ -3499,6 +3499,25 @@ TEST(X509Test, MLDSA87Sign) {
   ASSERT_TRUE(SignatureRoundTrips(md_ctx.get(), pub.get()));
 }
 
+TEST(X509Test, SLHDSASign) {
+  const struct {
+    const EVP_PKEY_ALG *(*alg)();
+    const EVP_MD *(*md)();
+  } kCases[] = {
+      {&EVP_pkey_slh_dsa_sha2_128s, nullptr},
+      {&EVP_pkey_slh_dsa_shake_256f, nullptr},
+      {&EVP_pkey_slh_dsa_sha2_128s_with_sha256, &EVP_sha256},
+  };
+  for (const auto &t : kCases) {
+    UniquePtr<EVP_PKEY> pkey(EVP_PKEY_generate_from_alg(t.alg()));
+    ASSERT_TRUE(pkey);
+    ScopedEVP_MD_CTX md_ctx;
+    ASSERT_TRUE(EVP_DigestSignInit(
+        md_ctx.get(), nullptr, t.md ? t.md() : nullptr, nullptr, pkey.get()));
+    ASSERT_TRUE(SignatureRoundTrips(md_ctx.get(), pkey.get()));
+  }
+}
+
 bool PEMToDER(UniquePtr<uint8_t> *out, size_t *out_len, const char *pem) {
   UniquePtr<BIO> bio(BIO_new_mem_buf(pem, strlen(pem)));
   if (!bio) {
@@ -11959,6 +11978,32 @@ TEST(X509Test, GetOCSP) {
   EXPECT_EQ(actual, expected);
 }
 
+// Test that the AuthorityInfoAccess `i2v` method can correctly append to a
+// non-empty list.
+TEST(X509Test, AuthorityInfoAccessI2V) {
+  UniquePtr<AUTHORITY_INFO_ACCESS> aia(sk_ACCESS_DESCRIPTION_new_null());
+  ASSERT_TRUE(aia);
+  UniquePtr<ACCESS_DESCRIPTION> ad(ACCESS_DESCRIPTION_new());
+  ASSERT_TRUE(ad);
+  ad->method = OBJ_nid2obj(NID_ad_OCSP);
+  GENERAL_NAME_free(ad->location);
+  ad->location = MakeGeneralName(GEN_URI, "http://ocsp.example").release();
+  ASSERT_TRUE(ad->location);
+  ASSERT_TRUE(PushToStack(aia.get(), std::move(ad)));
+
+  const X509V3_EXT_METHOD *method = X509V3_EXT_get_nid(NID_info_access);
+  ASSERT_TRUE(method);
+  UniquePtr<STACK_OF(CONF_VALUE)> values(
+      method->i2v(method, aia.get(), nullptr));
+  ASSERT_TRUE(values);
+  ASSERT_EQ(values.get(), method->i2v(method, aia.get(), values.get()));
+  ASSERT_EQ(2u, sk_CONF_VALUE_num(values.get()));
+  for (const CONF_VALUE *value : values.get()) {
+    EXPECT_STREQ("OCSP - URI", value->name);
+    EXPECT_STREQ("http://ocsp.example", value->value);
+  }
+}
+
 TEST_P(X509VerifyTest, PathLenConstraint) {
   struct CertChainItem {
     bool self_issued;
@@ -12993,21 +13038,24 @@ class X509VerifyMTCTest : public X509VerifyTest {
     };
   }
 
-  int VerifyMTC(X509 *mtc,
-                unsigned long flags = X509_V_FLAG_USE_MTC_DRAFT_PLANTS_07,
-                X509 *mtc_ca = nullptr) {
+  int VerifyMTC(
+      X509 *mtc, X509 *mtc_ca = nullptr,
+      std::function<void(X509_STORE_CTX *)> configure_callback = nullptr) {
     if (!mtc_ca) {
       mtc_ca = mtc_ca_cert_.get();
     }
     return Verify(
         mtc, /*roots=*/{mtc_ca}, /*intermediates=*/{},
         /*crls=*/{},
-        /*flags=*/flags,
+        /*flags=*/0,
         /*configure_callback=*/
-        [mtc_ca](X509_STORE_CTX *ctx) {
+        [mtc_ca, configure_callback](X509_STORE_CTX *ctx) {
           ASSERT_TRUE(X509_STORE_CTX_set_trust(ctx, X509_TRUST_SSL_SERVER));
           ASSERT_TRUE(
               X509_add1_trust_object(mtc_ca, OBJ_nid2obj(NID_server_auth)));
+          if (configure_callback) {
+            configure_callback(ctx);
+          }
         },
         /*time_posix=*/kVerifyMtcReferenceTime);
   }
@@ -13027,14 +13075,7 @@ INSTANTIATE_TEST_SUITE_P(/* no prefix */, X509VerifyMTCTest, testing::Bool());
 
 TEST_P(X509VerifyMTCTest, VerifyMTC) {
   for (X509 *mtc : GetValidTestMTCs()) {
-    EXPECT_EQ(X509_V_OK,
-              VerifyMTC(mtc, /*flags=*/X509_V_FLAG_USE_MTC_DRAFT_PLANTS_07));
-
-    // The flag is required to enable MTC verification.
-    EXPECT_EQ(X509_V_ERR_CERT_SIGNATURE_FAILURE, VerifyMTC(mtc, /*flags=*/0));
-    EXPECT_TRUE(ErrorEquals(ERR_get_error(), ERR_LIB_ASN1,
-                            ASN1_R_UNKNOWN_SIGNATURE_ALGORITHM));
-    ERR_clear_error();
+    EXPECT_EQ(X509_V_OK, VerifyMTC(mtc));
 
     // X509_verify does not work directly on MTCs.
     EXPECT_EQ(X509_verify(mtc, X509_get0_pubkey(mtc_ca_cert_.get())), 0);
@@ -13218,9 +13259,7 @@ TEST_P(X509VerifyMTCTest, InvalidMTCCANoExtension) {
   ASSERT_TRUE(ext);
 
   EXPECT_EQ(X509_V_ERR_CERT_SIGNATURE_FAILURE,
-            VerifyMTC(mtc_10_subtree_8_11_.get(),
-                      /*flags=*/X509_V_FLAG_USE_MTC_DRAFT_PLANTS_07,
-                      /*mtc_ca=*/bad_ca.get()));
+            VerifyMTC(mtc_10_subtree_8_11_.get(), /*mtc_ca=*/bad_ca.get()));
   EXPECT_TRUE(ErrorEquals(ERR_get_error(), ERR_LIB_ASN1,
                           ASN1_R_UNKNOWN_SIGNATURE_ALGORITHM));
 }
@@ -13237,9 +13276,7 @@ TEST_P(X509VerifyMTCTest, InvalidMTCCADeprecatedDraftVersion) {
   ASSERT_TRUE(mtc);
 
   EXPECT_EQ(X509_V_ERR_UNHANDLED_CRITICAL_EXTENSION,
-            VerifyMTC(mtc.get(),
-                      /*flags=*/X509_V_FLAG_USE_MTC_DRAFT_PLANTS_07,
-                      /*mtc_ca=*/bad_ca.get()));
+            VerifyMTC(mtc.get(), /*mtc_ca=*/bad_ca.get()));
 }
 
 // If the CA cert has the older draft version's OID, it is not recognized as an
@@ -13254,9 +13291,7 @@ TEST_P(X509VerifyMTCTest, InvalidMTCCAWrongExtensionOID) {
   ASSERT_TRUE(mtc);
 
   EXPECT_EQ(X509_V_ERR_UNHANDLED_CRITICAL_EXTENSION,
-            VerifyMTC(mtc.get(),
-                      /*flags=*/X509_V_FLAG_USE_MTC_DRAFT_PLANTS_07,
-                      /*mtc_ca=*/bad_ca.get()));
+            VerifyMTC(mtc.get(), /*mtc_ca=*/bad_ca.get()));
 }
 
 // If the CA's MTCCertificationAuthority extension is not marked critical,
@@ -13274,8 +13309,24 @@ TEST_P(X509VerifyMTCTest, InvalidMTCCAExtensionNotCritical) {
 
   EXPECT_EQ(X509_V_ERR_CERT_SIGNATURE_FAILURE,
             VerifyMTC(mtc_10_subtree_8_11_.get(),
-                      /*flags=*/X509_V_FLAG_USE_MTC_DRAFT_PLANTS_07,
                       /*mtc_ca=*/bad_ca_non_critical.get()));
+  EXPECT_TRUE(
+      ErrorEquals(ERR_get_error(), ERR_LIB_X509, X509_R_INVALID_MTC_CA));
+}
+
+// If the CA has more than one MTCCertificationAuthority extension, it is not a
+// valid MTC CA.
+TEST_P(X509VerifyMTCTest, InvalidMTCCADuplicateExtension) {
+  UniquePtr<X509> bad_ca(X509_dup(mtc_ca_cert_.get()));
+  ASSERT_TRUE(bad_ca);
+  int ext_index = X509_get_ext_by_NID(
+      bad_ca.get(), NID_pe_mtcCertificationAuthority_SHA256, -1);
+  ASSERT_GE(ext_index, 0);
+  ASSERT_TRUE(
+      X509_add_ext(bad_ca.get(), X509_get_ext(bad_ca.get(), ext_index), -1));
+
+  EXPECT_EQ(X509_V_ERR_CERT_SIGNATURE_FAILURE,
+            VerifyMTC(mtc_10_subtree_8_11_.get(), /*mtc_ca=*/bad_ca.get()));
   EXPECT_TRUE(
       ErrorEquals(ERR_get_error(), ERR_LIB_X509, X509_R_INVALID_MTC_CA));
 }
@@ -13302,9 +13353,7 @@ TEST_P(X509VerifyMTCTest, InvalidMTCCABadSubject) {
   ASSERT_TRUE(X509_set_issuer_name(mtc.get(), subject));
 
   EXPECT_EQ(X509_V_ERR_CERT_SIGNATURE_FAILURE,
-            VerifyMTC(mtc.get(),
-                      /*flags=*/X509_V_FLAG_USE_MTC_DRAFT_PLANTS_07,
-                      /*mtc_ca=*/bad_ca_no_trust_anchor.get()));
+            VerifyMTC(mtc.get(), /*mtc_ca=*/bad_ca_no_trust_anchor.get()));
   EXPECT_TRUE(
       ErrorEquals(ERR_get_error(), ERR_LIB_X509, X509_R_INVALID_MTC_CA));
 }
@@ -13319,9 +13368,7 @@ TEST_P(X509VerifyMTCTest, InvalidMTCCAExtensionTrailingData) {
   ASSERT_TRUE(mtc);
 
   EXPECT_EQ(X509_V_ERR_CERT_SIGNATURE_FAILURE,
-            VerifyMTC(mtc.get(),
-                      /*flags=*/X509_V_FLAG_USE_MTC_DRAFT_PLANTS_07,
-                      /*mtc_ca=*/bad_ca.get()));
+            VerifyMTC(mtc.get(), /*mtc_ca=*/bad_ca.get()));
   EXPECT_TRUE(ErrorEquals(ERR_get_error(), ERR_LIB_ASN1, ASN1_R_DECODE_ERROR));
 }
 
@@ -13335,9 +13382,33 @@ TEST_P(X509VerifyMTCTest, InvalidMTCCATrustAnchorIDTooLong) {
   ASSERT_TRUE(mtc);
 
   EXPECT_EQ(X509_V_ERR_CERT_SIGNATURE_FAILURE,
-            VerifyMTC(mtc.get(),
-                      /*flags=*/X509_V_FLAG_USE_MTC_DRAFT_PLANTS_07,
-                      /*mtc_ca=*/bad_ca.get()));
+            VerifyMTC(mtc.get(), /*mtc_ca=*/bad_ca.get()));
+  EXPECT_TRUE(
+      ErrorEquals(ERR_get_error(), ERR_LIB_X509, X509_R_INVALID_MTC_CA));
+}
+
+// The CA cosigner's signature algorithm may not use SHA-1, unless
+// X509_V_FLAG_ALLOW_SHA1 is set.
+TEST_P(X509VerifyMTCTest, SHA1CACosigner) {
+  UniquePtr<X509> ca = CertFromPEM(
+      GetTestData("crypto/x509/test/mtc/ca_sha1_cosigner/ca_cert.pem"));
+  ASSERT_TRUE(ca);
+
+  UniquePtr<X509> mtc = CertFromPEM(
+      GetTestData("crypto/x509/test/mtc/ca_sha1_cosigner/cert_1_0.pem"));
+  ASSERT_TRUE(mtc);
+
+  // X509_V_FLAG_ALLOW_SHA1 is currently set by default.
+  // TODO(crbug.com/461736992): Flip this when the default changes.
+  EXPECT_EQ(X509_V_OK, VerifyMTC(mtc.get(), /*mtc_ca=*/ca.get()));
+
+  EXPECT_EQ(X509_V_ERR_CERT_SIGNATURE_FAILURE,
+            VerifyMTC(mtc.get(), /*mtc_ca=*/ca.get(),
+                      /*configure_callback=*/[](X509_STORE_CTX *ctx) {
+                        X509_VERIFY_PARAM_clear_flags(
+                            X509_STORE_CTX_get0_param(ctx),
+                            X509_V_FLAG_ALLOW_SHA1);
+                      }));
   EXPECT_TRUE(
       ErrorEquals(ERR_get_error(), ERR_LIB_X509, X509_R_INVALID_MTC_CA));
 }

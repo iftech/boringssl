@@ -254,6 +254,14 @@ bool ParseResponderID(der::Input raw_tlv, OCSPResponseData::ResponderID *out) {
   }
 
   if (id_tag == (CBS_ASN1_CONTEXT_SPECIFIC | CBS_ASN1_CONSTRUCTED | 1)) {
+    der::Parser name_parser(id_input);
+    if (!name_parser.SkipTag(CBS_ASN1_SEQUENCE)) {
+      return false;
+    }
+    if (name_parser.HasMore()) {
+      return false;
+    }
+
     out->type = OCSPResponseData::ResponderType::NAME;
     out->name = id_input;
   } else if (id_tag == (CBS_ASN1_CONTEXT_SPECIFIC | CBS_ASN1_CONSTRUCTED | 2)) {
@@ -652,7 +660,7 @@ std::shared_ptr<const ParsedCertificate> OCSPParseCertificate(
     int64_t verify_time_epoch_seconds,
     VerifyCertificateChainDelegate *delegate) {
   CertPathErrors errors;
-  TrustAnchor issuer_trust(CertificateTrust::ForTrustAnchor());
+  CertificateTrust issuer_trust = CertificateTrust::ForTrustAnchor();
   der::GeneralizedTime verify_time;
   if (!der::EncodePosixTimeAsGeneralizedTime(verify_time_epoch_seconds,
                                              &verify_time)) {
@@ -1086,7 +1094,10 @@ bool CreateOCSPRequest(const ParsedCertificate *cert,
     return false;
   }
 
-  AppendHashAsOctetString(md, &req_cert, issuer->tbs().subject_tlv);
+  // RFC 6960, section 4.1.1: issuerNameHash is the hash of the issuer's
+  // distinguished name, as it appears in the issuer field of the certificate
+  // being checked. This matches `CheckCertIDMatchesCertificate`.
+  AppendHashAsOctetString(md, &req_cert, cert->tbs().issuer_tlv);
 
   der::Input key_tlv;
   if (!GetSubjectPublicKeyBytes(issuer->tbs().spki_tlv, &key_tlv)) {

@@ -71,6 +71,7 @@ set(
   crypto/fipsmodule/ec/oct.cc.inc
   crypto/fipsmodule/ec/p256-nistz.cc.inc
   crypto/fipsmodule/ec/p256.cc.inc
+  crypto/fipsmodule/ec/p384-nistz.cc.inc
   crypto/fipsmodule/ec/scalar.cc.inc
   crypto/fipsmodule/ec/simple.cc.inc
   crypto/fipsmodule/ec/simple_mul.cc.inc
@@ -166,6 +167,11 @@ set(
   gen/bcm/p256_beeu-armv8-asm-win.S
   gen/bcm/p256_beeu-x86_64-asm-apple.S
   gen/bcm/p256_beeu-x86_64-asm-linux.S
+  gen/bcm/p384-armv8-asm-apple.S
+  gen/bcm/p384-armv8-asm-linux.S
+  gen/bcm/p384-armv8-asm-win.S
+  gen/bcm/p384-x86_64-asm-apple.S
+  gen/bcm/p384-x86_64-asm-linux.S
   gen/bcm/rdrand-x86_64-apple.S
   gen/bcm/rdrand-x86_64-linux.S
   gen/bcm/rsaz-avx2-apple.S
@@ -228,6 +234,7 @@ set(
   gen/bcm/ghash-x86_64-win.asm
   gen/bcm/p256-x86_64-asm-win.asm
   gen/bcm/p256_beeu-x86_64-asm-win.asm
+  gen/bcm/p384-x86_64-asm-win.asm
   gen/bcm/rdrand-x86_64-win.asm
   gen/bcm/rsaz-avx2-win.asm
   gen/bcm/sha1-586-win.asm
@@ -392,6 +399,7 @@ set(
   crypto/dh/dh_asn1.cc
   crypto/dh/params.cc
   crypto/digest/digest_extra.cc
+  crypto/digest/p_keccak.cc
   crypto/dsa/dsa.cc
   crypto/dsa/dsa_asn1.cc
   crypto/ec/ec_asn1.cc
@@ -411,7 +419,6 @@ set(
   crypto/evp/p_ec.cc
   crypto/evp/p_ed25519.cc
   crypto/evp/p_hkdf.cc
-  crypto/evp/p_keccak.cc
   crypto/evp/p_mldsa.cc
   crypto/evp/p_mlkem.cc
   crypto/evp/p_rsa.cc
@@ -686,6 +693,8 @@ set(
   crypto/fipsmodule/ec/p256-nistz-table.h
   crypto/fipsmodule/ec/p256-nistz.h
   crypto/fipsmodule/ec/p256_table.h
+  crypto/fipsmodule/ec/p384-nistz-table.h
+  crypto/fipsmodule/ec/p384-nistz.h
   crypto/fipsmodule/ecdsa/internal.h
   crypto/fipsmodule/entropy/internal.h
   crypto/fipsmodule/keccak/internal.h
@@ -817,6 +826,7 @@ set(
   crypto/fipsmodule/ec/ec_test.cc
   crypto/fipsmodule/ec/p256-nistz_test.cc
   crypto/fipsmodule/ec/p256_test.cc
+  crypto/fipsmodule/ec/p384-nistz_test.cc
   crypto/fipsmodule/ecdsa/ecdsa_test.cc
   crypto/fipsmodule/entropy/jitter_test.cc
   crypto/fipsmodule/hkdf/hkdf_test.cc
@@ -936,7 +946,9 @@ set(
   crypto/fipsmodule/cmac/cavp_aes192_cmac_tests.txt
   crypto/fipsmodule/cmac/cavp_aes256_cmac_tests.txt
   crypto/fipsmodule/ec/ec_scalar_base_mult_tests.txt
+  crypto/fipsmodule/ec/ec_scalar_inv_tests.txt
   crypto/fipsmodule/ec/p256-nistz_tests.txt
+  crypto/fipsmodule/ec/p384-nistz_tests.txt
   crypto/fipsmodule/ecdsa/ecdsa_sign_tests.txt
   crypto/fipsmodule/ecdsa/ecdsa_verify_tests.txt
   crypto/fipsmodule/keccak/keccak_tests.txt
@@ -944,6 +956,8 @@ set(
   crypto/fipsmodule/rand/ctrdrbg_vectors.txt
   crypto/hmac/hmac_tests.txt
   crypto/hpke/hpke_test_vectors.txt
+  crypto/hpke/hpke_test_vectors_edge_cases.txt
+  crypto/hpke/hpke_test_vectors_p384.txt
   crypto/hpke/hpke_test_vectors_pq.txt
   crypto/mldsa/mldsa_nist_keygen_44_tests.txt
   crypto/mldsa/mldsa_nist_keygen_65_tests.txt
@@ -1050,6 +1064,16 @@ set(
   crypto/x509/test/mtc/ca_id_too_long/cert_1_0.pem
   crypto/x509/test/mtc/ca_min_serial_too_low/ca_cert.pem
   crypto/x509/test/mtc/ca_min_serial_too_low/cert_1_0.pem
+  crypto/x509/test/mtc/ca_no_basic_constraints/ca_cert.pem
+  crypto/x509/test/mtc/ca_no_basic_constraints/cert_1_0.pem
+  crypto/x509/test/mtc/ca_no_key_cert_sign/ca_cert.pem
+  crypto/x509/test/mtc/ca_no_key_cert_sign/cert_1_0.pem
+  crypto/x509/test/mtc/ca_no_key_usage/ca_cert.pem
+  crypto/x509/test/mtc/ca_no_key_usage/cert_1_0.pem
+  crypto/x509/test/mtc/ca_not_ca/ca_cert.pem
+  crypto/x509/test/mtc/ca_not_ca/cert_1_0.pem
+  crypto/x509/test/mtc/ca_sha1_cosigner/ca_cert.pem
+  crypto/x509/test/mtc/ca_sha1_cosigner/cert_1_0.pem
   crypto/x509/test/mtc/ca_unknown_sigalg/ca_cert.pem
   crypto/x509/test/mtc/ca_unknown_sigalg/cert_1_0.pem
   crypto/x509/test/mtc/ca_widest_validity/ca_cert.pem
@@ -1080,6 +1104,12 @@ set(
   crypto/x509/test/mtc/large_merkle_tree_inclusion_proof_tests.txt
   crypto/x509/test/mtc/old_draft_version/ca_cert.pem
   crypto/x509/test/mtc/old_draft_version/cert_1_0.pem
+  crypto/x509/test/mtc/serial_above_max/ca_cert.pem
+  crypto/x509/test/mtc/serial_above_max/cert_1_0.pem
+  crypto/x509/test/mtc/serial_at_min_and_max/ca_cert.pem
+  crypto/x509/test/mtc/serial_at_min_and_max/cert_1_0.pem
+  crypto/x509/test/mtc/serial_below_min/ca_cert.pem
+  crypto/x509/test/mtc/serial_below_min/cert_1_0.pem
   crypto/x509/test/policy_intermediate.pem
   crypto/x509/test/policy_intermediate_any.pem
   crypto/x509/test/policy_intermediate_duplicate.pem
@@ -1189,6 +1219,12 @@ set(
   third_party/wycheproof_testvectors/hmac_sha256_test.txt
   third_party/wycheproof_testvectors/hmac_sha384_test.txt
   third_party/wycheproof_testvectors/hmac_sha512_test.txt
+  third_party/wycheproof_testvectors/hpke_mlkem1024_decrypt_test.txt
+  third_party/wycheproof_testvectors/hpke_mlkem1024_encap_test.txt
+  third_party/wycheproof_testvectors/hpke_mlkem768_decrypt_test.txt
+  third_party/wycheproof_testvectors/hpke_mlkem768_encap_test.txt
+  third_party/wycheproof_testvectors/hpke_x25519_decrypt_test.txt
+  third_party/wycheproof_testvectors/hpke_x25519_encap_test.txt
   third_party/wycheproof_testvectors/mldsa_44_sign_noseed_test.txt
   third_party/wycheproof_testvectors/mldsa_44_sign_seed_test.txt
   third_party/wycheproof_testvectors/mldsa_44_verify_test.txt
@@ -1290,6 +1326,7 @@ set(
   DECREPIT_TEST_SOURCES
 
   crypto/test/gtest_main.cc
+  decrepit/bio/base64_bio_test.cc
   decrepit/blowfish/blowfish_test.cc
   decrepit/cast/cast_test.cc
   decrepit/cfb/cfb_test.cc
@@ -1516,6 +1553,16 @@ set(
   crypto/x509/test/mtc/ca_id_too_long/cert_1_0.pem
   crypto/x509/test/mtc/ca_min_serial_too_low/ca_cert.pem
   crypto/x509/test/mtc/ca_min_serial_too_low/cert_1_0.pem
+  crypto/x509/test/mtc/ca_no_basic_constraints/ca_cert.pem
+  crypto/x509/test/mtc/ca_no_basic_constraints/cert_1_0.pem
+  crypto/x509/test/mtc/ca_no_key_cert_sign/ca_cert.pem
+  crypto/x509/test/mtc/ca_no_key_cert_sign/cert_1_0.pem
+  crypto/x509/test/mtc/ca_no_key_usage/ca_cert.pem
+  crypto/x509/test/mtc/ca_no_key_usage/cert_1_0.pem
+  crypto/x509/test/mtc/ca_not_ca/ca_cert.pem
+  crypto/x509/test/mtc/ca_not_ca/cert_1_0.pem
+  crypto/x509/test/mtc/ca_sha1_cosigner/ca_cert.pem
+  crypto/x509/test/mtc/ca_sha1_cosigner/cert_1_0.pem
   crypto/x509/test/mtc/ca_unknown_sigalg/ca_cert.pem
   crypto/x509/test/mtc/ca_unknown_sigalg/cert_1_0.pem
   crypto/x509/test/mtc/ca_widest_validity/ca_cert.pem
@@ -1546,6 +1593,12 @@ set(
   crypto/x509/test/mtc/large_merkle_tree_inclusion_proof_tests.txt
   crypto/x509/test/mtc/old_draft_version/ca_cert.pem
   crypto/x509/test/mtc/old_draft_version/cert_1_0.pem
+  crypto/x509/test/mtc/serial_above_max/ca_cert.pem
+  crypto/x509/test/mtc/serial_above_max/cert_1_0.pem
+  crypto/x509/test/mtc/serial_at_min_and_max/ca_cert.pem
+  crypto/x509/test/mtc/serial_at_min_and_max/cert_1_0.pem
+  crypto/x509/test/mtc/serial_below_min/ca_cert.pem
+  crypto/x509/test/mtc/serial_below_min/cert_1_0.pem
   pki/testdata/cert_issuer_source_static_unittest/c1.pem
   pki/testdata/cert_issuer_source_static_unittest/c2.pem
   pki/testdata/cert_issuer_source_static_unittest/d.pem
@@ -2329,6 +2382,7 @@ set(
   pki/testdata/ocsp_unittest/good_response.pem
   pki/testdata/ocsp_unittest/good_response_invalid_serial.pem
   pki/testdata/ocsp_unittest/good_response_invalid_status.pem
+  pki/testdata/ocsp_unittest/good_response_issuer_name_normalization.pem
   pki/testdata/ocsp_unittest/good_response_next_update.pem
   pki/testdata/ocsp_unittest/good_response_sha256.pem
   pki/testdata/ocsp_unittest/has_critical_ct_extension.pem
@@ -3017,6 +3071,8 @@ set(
   pki/testdata/verify_unittest/mldsa-leaf.pem
   pki/testdata/verify_unittest/mldsa-root.pem
   pki/testdata/verify_unittest/mozilla_roots.der
+  pki/testdata/verify_unittest/mtc-ca-intermediate-root.pem
+  pki/testdata/verify_unittest/mtc-ca-intermediate.pem
   pki/testdata/verify_unittest/mtc-leaf-b.pem
   pki/testdata/verify_unittest/mtc-leaf-bitflip.pem
   pki/testdata/verify_unittest/mtc-leaf-c.pem
@@ -3030,6 +3086,7 @@ set(
 
   rust/bssl-crypto/src/aead.rs
   rust/bssl-crypto/src/aes.rs
+  rust/bssl-crypto/src/chacha20.rs
   rust/bssl-crypto/src/cipher/aes_cbc.rs
   rust/bssl-crypto/src/cipher/aes_ctr.rs
   rust/bssl-crypto/src/cipher/mod.rs
@@ -3054,6 +3111,7 @@ set(
   rust/bssl-crypto/src/slhdsa.rs
   rust/bssl-crypto/src/test_helpers.rs
   rust/bssl-crypto/src/tls12_prf.rs
+  rust/bssl-crypto/src/tls_cbc.rs
   rust/bssl-crypto/src/x25519.rs
 )
 
@@ -3064,9 +3122,67 @@ set(
 )
 
 set(
+  RUST_BSSL_RUSTLS_ADAPTERS_SOURCES
+
+  rust/bssl-rustls-adapters/src/aead.rs
+  rust/bssl-rustls-adapters/src/cipher_suites.rs
+  rust/bssl-rustls-adapters/src/key_exchange.rs
+  rust/bssl-rustls-adapters/src/key_exchange/mlkem.rs
+  rust/bssl-rustls-adapters/src/lib.rs
+  rust/bssl-rustls-adapters/src/pki.rs
+  rust/bssl-rustls-adapters/src/prf.rs
+  rust/bssl-rustls-adapters/src/sign.rs
+  rust/bssl-rustls-adapters/src/tests.rs
+)
+
+set(
   RUST_BSSL_SYS_SOURCES
 
   rust/bssl-sys/src/lib.rs
+)
+
+set(
+  RUST_BSSL_TLS_SOURCES
+
+  rust/bssl-tls/src/alerts.rs
+  rust/bssl-tls/src/alpn.rs
+  rust/bssl-tls/src/ciphers.rs
+  rust/bssl-tls/src/config.rs
+  rust/bssl-tls/src/connection.rs
+  rust/bssl-tls/src/connection/alpn.rs
+  rust/bssl-tls/src/connection/credentials.rs
+  rust/bssl-tls/src/connection/io.rs
+  rust/bssl-tls/src/connection/io/stdio.rs
+  rust/bssl-tls/src/connection/lifecycle.rs
+  rust/bssl-tls/src/connection/methods.rs
+  rust/bssl-tls/src/connection/transport.rs
+  rust/bssl-tls/src/context.rs
+  rust/bssl-tls/src/context/alpn.rs
+  rust/bssl-tls/src/context/credentials.rs
+  rust/bssl-tls/src/context/methods.rs
+  rust/bssl-tls/src/context/sessions.rs
+  rust/bssl-tls/src/credentials.rs
+  rust/bssl-tls/src/credentials/early_callback.rs
+  rust/bssl-tls/src/credentials/methods.rs
+  rust/bssl-tls/src/credentials/select_cert.rs
+  rust/bssl-tls/src/credentials/tests.rs
+  rust/bssl-tls/src/errors.rs
+  rust/bssl-tls/src/ffi.rs
+  rust/bssl-tls/src/io.rs
+  rust/bssl-tls/src/io/stdio.rs
+  rust/bssl-tls/src/io/sync_io.rs
+  rust/bssl-tls/src/io/unix.rs
+  rust/bssl-tls/src/lib.rs
+  rust/bssl-tls/src/macros.rs
+  rust/bssl-tls/src/methods.rs
+  rust/bssl-tls/src/sessions.rs
+  rust/bssl-tls/src/sync_io.rs
+  rust/bssl-tls/src/tests.rs
+  rust/bssl-tls/src/tests/alpn.rs
+  rust/bssl-tls/src/tests/credentials.rs
+  rust/bssl-tls/src/tests/datagram.rs
+  rust/bssl-tls/src/tests/handshake.rs
+  rust/bssl-tls/src/tests/transport.rs
 )
 
 set(
@@ -3093,6 +3209,39 @@ set(
   rust/bssl-x509/src/store.rs
   rust/bssl-x509/src/tests.rs
   rust/bssl-x509/src/verify.rs
+)
+
+set(
+  RUST_BSSL_X509_DATA
+
+  rust/bssl-x509/src/tests/BoringSSLServerTest-RSA.crt
+  rust/bssl-x509/src/tests/BoringSSLTestCA-PubKey.pem
+  rust/bssl-x509/src/tests/BoringSSLTestCA.crt
+  rust/bssl-x509/src/tests/BoringSSLTestCA.key
+  rust/bssl-x509/src/tests/consolidated.pem
+  rust/bssl-x509/src/tests/truncated-one.pem
+  rust/bssl-x509/src/tests/truncated.pem
+)
+
+set(
+  RUST_TEST_DATA
+
+  rust/test-data/BoringSSLCATest.crt
+  rust/test-data/BoringSSLCATest.key
+  rust/test-data/BoringSSLServerTest-ECDSA-P256-Cert.der
+  rust/test-data/BoringSSLServerTest-ECDSA-P256.crt
+  rust/test-data/BoringSSLServerTest-ECDSA-P256.der
+  rust/test-data/BoringSSLServerTest-ECDSA-P256.key
+  rust/test-data/BoringSSLServerTest-ECDSA-P384.crt
+  rust/test-data/BoringSSLServerTest-ECDSA-P384.key
+  rust/test-data/BoringSSLServerTest-Ed25519.crt
+  rust/test-data/BoringSSLServerTest-Ed25519.key
+  rust/test-data/BoringSSLServerTest-RSA-Cert.der
+  rust/test-data/BoringSSLServerTest-RSA-PSS-SHA256.crt
+  rust/test-data/BoringSSLServerTest-RSA.crt
+  rust/test-data/BoringSSLServerTest-RSA.key
+  rust/test-data/caconfig
+  rust/test-data/svcconfig
 )
 
 set(

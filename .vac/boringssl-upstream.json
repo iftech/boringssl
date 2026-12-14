@@ -5,9 +5,9 @@
     "ref": "refs/heads/main",
     "mirror_url": "https://github.com/google/boringssl.git"
   },
-  "previous_upstream_sha": "99b9d64ec02384c4c939f264b40e91d6cb5ca904",
-  "current_upstream_sha": "26584e7a10cc0ffa4df14f4eb7f90e5b44b37ffe",
-  "last_synced_at": "2026-11-17T13:44:20Z",
+  "previous_upstream_sha": "26584e7a10cc0ffa4df14f4eb7f90e5b44b37ffe",
+  "current_upstream_sha": "a6b31b98e6b8b0760021cfbfc6a4518965346ee8",
+  "last_synced_at": "2026-12-14T06:46:38Z",
   "local_patches": [
     {
       "name": "fiat-p256-windows",
@@ -25,7 +25,7 @@
     }
   ],
   "last_verification": {
-    "github_mirror_sha": "26584e7a10cc0ffa4df14f4eb7f90e5b44b37ffe",
+    "github_mirror_sha": "a6b31b98e6b8b0760021cfbfc6a4518965346ee8",
     "patch_replayed": true,
     "fiat_p256_adx_dispatch_absent": true,
     "ssl_buffer_zeroing_present": true
@@ -106,6 +106,16 @@
       "new_upstream_sha": "26584e7a10cc0ffa4df14f4eb7f90e5b44b37ffe",
       "github_mirror_sha": "26584e7a10cc0ffa4df14f4eb7f90e5b44b37ffe",
       "local_patch_sha256": "7c101914e32a4586a74d77a0b789ec151b55b37d82818a4c22e26792a59118d1"
+    },
+    {
+      "synced_at": "2026-12-14T06:46:38Z",
+      "previous_upstream_sha": "26584e7a10cc0ffa4df14f4eb7f90e5b44b37ffe",
+      "new_upstream_sha": "a6b31b98e6b8b0760021cfbfc6a4518965346ee8",
+      "github_mirror_sha": "a6b31b98e6b8b0760021cfbfc6a4518965346ee8",
+      "local_patch_sha256": {
+        "fiat-p256-windows": "7c101914e32a4586a74d77a0b789ec151b55b37d82818a4c22e26792a59118d1",
+        "ssl-buffer-zeroing": "2783d378f0b30adbf0ff80b9f141e6211643ef09c18f1d40a6aa9f457cce0395"
+      }
     }
   ]
 }
