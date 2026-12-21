@@ -388,7 +388,7 @@ size_t ASN1_STRING_get_length(const ASN1_STRING *str) { return str->length; }
 
 int ASN1_STRING_type(const ASN1_STRING *str) { return str->type; }
 
-unsigned char *ASN1_STRING_data(ASN1_STRING *str) { return str->data; }
+const uint8_t *ASN1_STRING_data(const ASN1_STRING *str) { return str->data; }
 
 const unsigned char *ASN1_STRING_get0_data(const ASN1_STRING *str) {
   return str->data;
@@ -468,6 +468,24 @@ int bssl::asn1_parse_universal_string(CBS *cbs, ASN1_UNIVERSALSTRING *out,
   return asn1_parse_character_string(cbs, out, tag, V_ASN1_UNIVERSALSTRING,
                                      &CBS_get_utf32_be,
                                      ASN1_R_INVALID_UNIVERSALSTRING);
+}
+
+static int get_ascii(CBS *cbs, uint32_t *out) {
+  uint8_t c;
+  if (!CBS_get_u8(cbs, &c) || c > 0x7f) {
+    return 0;
+  }
+  *out = c;
+  return 1;
+}
+
+int bssl::asn1_parse_printable_string(CBS *cbs, ASN1_PRINTABLESTRING *out,
+                                      CBS_ASN1_TAG tag) {
+  // TODO(crbug.com/42290290): Enforce the full PrintableString character set
+  // rather than all ASCII bytes (0x00-0x7f).
+  tag = tag == 0 ? CBS_ASN1_PRINTABLESTRING : tag;
+  return asn1_parse_character_string(cbs, out, tag, V_ASN1_PRINTABLESTRING,
+                                     &get_ascii, ASN1_R_ILLEGAL_CHARACTERS);
 }
 
 int bssl::asn1_parse_utf8_string(CBS *cbs, ASN1_UNIVERSALSTRING *out,
