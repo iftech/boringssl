@@ -15,11 +15,11 @@
 package runner
 
 import (
+	"crypto/ecdh"
+	"crypto/hpke"
 	"strconv"
 	"strings"
 	"time"
-
-	"boringssl.googlesource.com/boringssl.git/ssl/test/runner/hpke"
 )
 
 type echCipher struct {
@@ -30,32 +30,37 @@ type echCipher struct {
 var echCiphers = []echCipher{
 	{
 		name:   "HKDF-SHA256-AES-128-GCM",
-		cipher: HPKECipherSuite{KDF: hpke.HKDFSHA256, AEAD: hpke.AES128GCM},
+		cipher: HPKECipherSuite{KDF: hpke.HKDFSHA256().ID(), AEAD: hpke.AES128GCM().ID()},
 	},
 	{
 		name:   "HKDF-SHA256-AES-256-GCM",
-		cipher: HPKECipherSuite{KDF: hpke.HKDFSHA256, AEAD: hpke.AES256GCM},
+		cipher: HPKECipherSuite{KDF: hpke.HKDFSHA256().ID(), AEAD: hpke.AES256GCM().ID()},
 	},
 	{
 		name:   "HKDF-SHA256-ChaCha20-Poly1305",
-		cipher: HPKECipherSuite{KDF: hpke.HKDFSHA256, AEAD: hpke.ChaCha20Poly1305},
+		cipher: HPKECipherSuite{KDF: hpke.HKDFSHA256().ID(), AEAD: hpke.ChaCha20Poly1305().ID()},
 	},
 }
 
-// generateServerECHConfig constructs a ServerECHConfig with a fresh X25519
-// keypair and using |template| as a template for the ECHConfig. If fields are
-// omitted, defaults are used.
+// generateServerECHConfig constructs a ServerECHConfig with a fresh keypair
+// (defaulting to X25519) and using |template| as a template for the ECHConfig.
+// If fields are omitted, defaults are used.
 func generateServerECHConfig(template *ECHConfig) ServerECHConfig {
-	publicKey, secretKey, err := hpke.GenerateKeyPairX25519()
-	if err != nil {
-		panic(err)
-	}
 	templateCopy := *template
 	if templateCopy.KEM == 0 {
-		templateCopy.KEM = hpke.X25519WithHKDFSHA256
+		templateCopy.KEM = hpke.DHKEM(ecdh.X25519()).ID()
 	}
+	var key hpke.PrivateKey
 	if len(templateCopy.PublicKey) == 0 {
-		templateCopy.PublicKey = publicKey
+		kem, err := hpke.NewKEM(templateCopy.KEM)
+		if err != nil {
+			panic(err)
+		}
+		key, err = kem.GenerateKey()
+		if err != nil {
+			panic(err)
+		}
+		templateCopy.PublicKey = key.PublicKey().Bytes()
 	}
 	if len(templateCopy.CipherSuites) == 0 {
 		templateCopy.CipherSuites = make([]HPKECipherSuite, len(echCiphers))
@@ -69,7 +74,15 @@ func generateServerECHConfig(template *ECHConfig) ServerECHConfig {
 	if templateCopy.MaxNameLen == 0 {
 		templateCopy.MaxNameLen = 64
 	}
-	return ServerECHConfig{ECHConfig: CreateECHConfig(&templateCopy), Key: secretKey}
+	return ServerECHConfig{ECHConfig: CreateECHConfig(&templateCopy), Key: key}
+}
+
+func (s ServerECHConfig) keyBytes() []byte {
+	key, err := s.Key.Bytes()
+	if err != nil {
+		panic(err)
+	}
+	return key
 }
 
 func addEncryptedClientHelloTests() {
@@ -79,6 +92,9 @@ func addEncryptedClientHelloTests() {
 	echConfig2 := generateServerECHConfig(&ECHConfig{ConfigID: 44})
 	echConfig3 := generateServerECHConfig(&ECHConfig{ConfigID: 45})
 	echConfigRepeatID := generateServerECHConfig(&ECHConfig{ConfigID: 42})
+	echConfigP384 := generateServerECHConfig(&ECHConfig{ConfigID: 46, KEM: hpke.DHKEM(ecdh.P384()).ID()})
+	echConfigP384Other := generateServerECHConfig(&ECHConfig{ConfigID: 47, KEM: hpke.DHKEM(ecdh.P384()).ID()})
+	echConfigP384RepeatID := generateServerECHConfig(&ECHConfig{ConfigID: 42, KEM: hpke.DHKEM(ecdh.P384()).ID()})
 
 	echSecretCertificate := rootCA.Issue(X509Info{
 		PrivateKey: &rsa2048Key,
@@ -120,7 +136,31 @@ func addEncryptedClientHelloTests() {
 				resumeSession: true,
 				flags: []string{
 					"-ech-server-config", base64FlagValue(echConfig.ECHConfig.Raw),
-					"-ech-server-key", base64FlagValue(echConfig.Key),
+					"-ech-server-key", base64FlagValue(echConfig.keyBytes()),
+					"-ech-is-retry-config", "1",
+					"-expect-server-name", "secret.example",
+					"-expect-ech-accept",
+				},
+				expectations: connectionExpectations{
+					echAccepted: true,
+				},
+			})
+
+			// Test the server can accept ECH with DHKEM(P-384, HKDF-SHA384).
+			testCases = append(testCases, testCase{
+				testType: serverTest,
+				protocol: protocol,
+				name:     prefix + "ECH-Server-P384" + suffix,
+				config: Config{
+					ServerName:      "secret.example",
+					ClientECHConfig: echConfigP384.ECHConfig,
+					DefaultCurves:   defaultCurves,
+				},
+				resumeSession: true,
+				flags: []string{
+					"-ech-server-config", base64FlagValue(echConfigP384.ECHConfig.Raw),
+					"-ech-server-key", base64FlagValue(echConfigP384.keyBytes()),
+					"-ech-server-kem", strconv.Itoa(int(echConfigP384.ECHConfig.KEM)),
 					"-ech-is-retry-config", "1",
 					"-expect-server-name", "secret.example",
 					"-expect-ech-accept",
@@ -148,7 +188,7 @@ func addEncryptedClientHelloTests() {
 				resumeSession: true,
 				flags: []string{
 					"-ech-server-config", base64FlagValue(echConfig.ECHConfig.Raw),
-					"-ech-server-key", base64FlagValue(echConfig.Key),
+					"-ech-server-key", base64FlagValue(echConfig.keyBytes()),
 					"-ech-is-retry-config", "1",
 					"-expect-server-name", "secret.example",
 					"-expect-ech-accept",
@@ -180,13 +220,13 @@ func addEncryptedClientHelloTests() {
 					// Configure three ECHConfigs on the shim, only two of which
 					// should be sent in retry configs.
 					"-ech-server-config", base64FlagValue(echConfig1.ECHConfig.Raw),
-					"-ech-server-key", base64FlagValue(echConfig1.Key),
+					"-ech-server-key", base64FlagValue(echConfig1.keyBytes()),
 					"-ech-is-retry-config", "0",
 					"-ech-server-config", base64FlagValue(echConfig2.ECHConfig.Raw),
-					"-ech-server-key", base64FlagValue(echConfig2.Key),
+					"-ech-server-key", base64FlagValue(echConfig2.keyBytes()),
 					"-ech-is-retry-config", "1",
 					"-ech-server-config", base64FlagValue(echConfig3.ECHConfig.Raw),
-					"-ech-server-key", base64FlagValue(echConfig3.Key),
+					"-ech-server-key", base64FlagValue(echConfig3.keyBytes()),
 					"-ech-is-retry-config", "1",
 					"-expect-server-name", "public.example",
 				},
@@ -208,7 +248,7 @@ func addEncryptedClientHelloTests() {
 				},
 				flags: []string{
 					"-ech-server-config", base64FlagValue(echConfig.ECHConfig.Raw),
-					"-ech-server-key", base64FlagValue(echConfig.Key),
+					"-ech-server-key", base64FlagValue(echConfig.keyBytes()),
 					"-ech-is-retry-config", "1",
 				},
 				shouldFail:         true,
@@ -233,7 +273,7 @@ func addEncryptedClientHelloTests() {
 				},
 				flags: []string{
 					"-ech-server-config", base64FlagValue(echConfig.ECHConfig.Raw),
-					"-ech-server-key", base64FlagValue(echConfig.Key),
+					"-ech-server-key", base64FlagValue(echConfig.keyBytes()),
 					"-ech-is-retry-config", "1",
 				},
 				shouldFail:         true,
@@ -264,7 +304,7 @@ func addEncryptedClientHelloTests() {
 				},
 				flags: []string{
 					"-ech-server-config", base64FlagValue(echConfig.ECHConfig.Raw),
-					"-ech-server-key", base64FlagValue(echConfig.Key),
+					"-ech-server-key", base64FlagValue(echConfig.keyBytes()),
 					"-ech-is-retry-config", "1",
 					"-expect-server-name", "secret.example",
 					"-expect-ech-accept",
@@ -306,7 +346,7 @@ func addEncryptedClientHelloTests() {
 				},
 				flags: []string{
 					"-ech-server-config", base64FlagValue(echConfig.ECHConfig.Raw),
-					"-ech-server-key", base64FlagValue(echConfig.Key),
+					"-ech-server-key", base64FlagValue(echConfig.keyBytes()),
 					"-ech-is-retry-config", "1",
 					"-expect-server-name", "secret.example",
 					"-expect-ech-accept",
@@ -341,7 +381,7 @@ func addEncryptedClientHelloTests() {
 				},
 				flags: []string{
 					"-ech-server-config", base64FlagValue(echConfig.ECHConfig.Raw),
-					"-ech-server-key", base64FlagValue(echConfig.Key),
+					"-ech-server-key", base64FlagValue(echConfig.keyBytes()),
 					"-ech-is-retry-config", "1",
 					"-expect-server-name", "secret.example",
 				},
@@ -376,7 +416,7 @@ func addEncryptedClientHelloTests() {
 				},
 				flags: []string{
 					"-ech-server-config", base64FlagValue(echConfig.ECHConfig.Raw),
-					"-ech-server-key", base64FlagValue(echConfig.Key),
+					"-ech-server-key", base64FlagValue(echConfig.keyBytes()),
 					"-ech-is-retry-config", "1",
 				},
 				shouldFail:         true,
@@ -403,7 +443,7 @@ func addEncryptedClientHelloTests() {
 				},
 				flags: []string{
 					"-ech-server-config", base64FlagValue(echConfig.ECHConfig.Raw),
-					"-ech-server-key", base64FlagValue(echConfig.Key),
+					"-ech-server-key", base64FlagValue(echConfig.keyBytes()),
 					"-ech-is-retry-config", "1",
 					"-expect-server-name", "secret.example",
 					"-expect-ech-accept",
@@ -433,7 +473,7 @@ func addEncryptedClientHelloTests() {
 				},
 				flags: []string{
 					"-ech-server-config", base64FlagValue(echConfig.ECHConfig.Raw),
-					"-ech-server-key", base64FlagValue(echConfig.Key),
+					"-ech-server-key", base64FlagValue(echConfig.keyBytes()),
 					"-ech-is-retry-config", "1",
 				},
 				shouldFail:         true,
@@ -480,7 +520,7 @@ read ack
 				},
 				flags: []string{
 					"-ech-server-config", base64FlagValue(echConfig.ECHConfig.Raw),
-					"-ech-server-key", base64FlagValue(echConfig.Key),
+					"-ech-server-key", base64FlagValue(echConfig.keyBytes()),
 					"-ech-is-retry-config", "1",
 					"-expect-ech-accept",
 					"-expect-msg-callback", expectMsgCallback,
@@ -509,7 +549,7 @@ read ack
 				"-async",
 				"-use-early-callback",
 				"-ech-server-config", base64FlagValue(echConfig.ECHConfig.Raw),
-				"-ech-server-key", base64FlagValue(echConfig.Key),
+				"-ech-server-key", base64FlagValue(echConfig.keyBytes()),
 				"-ech-is-retry-config", "1",
 				"-expect-server-name", "secret.example",
 				"-expect-ech-accept",
@@ -534,7 +574,7 @@ read ack
 				"-async",
 				"-fail-early-callback-ech-rewind",
 				"-ech-server-config", base64FlagValue(echConfig.ECHConfig.Raw),
-				"-ech-server-key", base64FlagValue(echConfig.Key),
+				"-ech-server-key", base64FlagValue(echConfig.keyBytes()),
 				"-ech-is-retry-config", "1",
 				"-expect-server-name", "public.example",
 			},
@@ -560,7 +600,7 @@ read ack
 				"-async",
 				"-fail-early-callback-ech-rewind",
 				"-ech-server-config", base64FlagValue(echConfig.ECHConfig.Raw),
-				"-ech-server-key", base64FlagValue(echConfig.Key),
+				"-ech-server-key", base64FlagValue(echConfig.keyBytes()),
 				"-ech-is-retry-config", "1",
 				"-expect-no-server-name",
 			},
@@ -581,10 +621,10 @@ read ack
 			},
 			flags: []string{
 				"-ech-server-config", base64FlagValue(echConfig.ECHConfig.Raw),
-				"-ech-server-key", base64FlagValue(echConfig.Key),
+				"-ech-server-key", base64FlagValue(echConfig.keyBytes()),
 				"-ech-is-retry-config", "1",
 				"-ech-server-config", base64FlagValue(echConfig1.ECHConfig.Raw),
-				"-ech-server-key", base64FlagValue(echConfig1.Key),
+				"-ech-server-key", base64FlagValue(echConfig1.keyBytes()),
 				"-ech-is-retry-config", "1",
 				"-expect-server-name", "secret.example",
 				"-expect-ech-accept",
@@ -606,16 +646,112 @@ read ack
 			},
 			flags: []string{
 				"-ech-server-config", base64FlagValue(echConfig.ECHConfig.Raw),
-				"-ech-server-key", base64FlagValue(echConfig.Key),
+				"-ech-server-key", base64FlagValue(echConfig.keyBytes()),
 				"-ech-is-retry-config", "1",
 				"-ech-server-config", base64FlagValue(echConfigRepeatID.ECHConfig.Raw),
-				"-ech-server-key", base64FlagValue(echConfigRepeatID.Key),
+				"-ech-server-key", base64FlagValue(echConfigRepeatID.keyBytes()),
 				"-ech-is-retry-config", "1",
 				"-expect-server-name", "secret.example",
 				"-expect-ech-accept",
 			},
 			expectations: connectionExpectations{
 				echAccepted: true,
+			},
+		})
+
+		// Test ECH-enabled server with mixed X25519 and P-384 ECHConfigs
+		// sharing a config ID can decrypt both.
+		testCases = append(testCases, testCase{
+			testType: serverTest,
+			protocol: protocol,
+			name:     prefix + "ECH-Server-RepeatedConfigID-X25519ThenP384",
+			config: Config{
+				ServerName:      "secret.example",
+				ClientECHConfig: echConfigP384RepeatID.ECHConfig,
+			},
+			flags: []string{
+				"-ech-server-config", base64FlagValue(echConfig.ECHConfig.Raw),
+				"-ech-server-key", base64FlagValue(echConfig.keyBytes()),
+				"-ech-server-kem", strconv.Itoa(int(echConfig.ECHConfig.KEM)),
+				"-ech-is-retry-config", "1",
+				"-ech-server-config", base64FlagValue(echConfigP384RepeatID.ECHConfig.Raw),
+				"-ech-server-key", base64FlagValue(echConfigP384RepeatID.keyBytes()),
+				"-ech-server-kem", strconv.Itoa(int(echConfigP384RepeatID.ECHConfig.KEM)),
+				"-ech-is-retry-config", "1",
+				"-expect-server-name", "secret.example",
+				"-expect-ech-accept",
+			},
+			expectations: connectionExpectations{
+				echAccepted: true,
+			},
+		})
+		testCases = append(testCases, testCase{
+			testType: serverTest,
+			protocol: protocol,
+			name:     prefix + "ECH-Server-RepeatedConfigID-P384ThenX25519",
+			config: Config{
+				ServerName:      "secret.example",
+				ClientECHConfig: echConfig.ECHConfig,
+			},
+			flags: []string{
+				"-ech-server-config", base64FlagValue(echConfigP384RepeatID.ECHConfig.Raw),
+				"-ech-server-key", base64FlagValue(echConfigP384RepeatID.keyBytes()),
+				"-ech-server-kem", strconv.Itoa(int(echConfigP384RepeatID.ECHConfig.KEM)),
+				"-ech-is-retry-config", "1",
+				"-ech-server-config", base64FlagValue(echConfig.ECHConfig.Raw),
+				"-ech-server-key", base64FlagValue(echConfig.keyBytes()),
+				"-ech-server-kem", strconv.Itoa(int(echConfig.ECHConfig.KEM)),
+				"-ech-is-retry-config", "1",
+				"-expect-server-name", "secret.example",
+				"-expect-ech-accept",
+			},
+			expectations: connectionExpectations{
+				echAccepted: true,
+			},
+		})
+
+		// Test that the server declines P-384 ECH when decryption fails.
+		echConfigP384WrongKey := generateServerECHConfig(&ECHConfig{ConfigID: 46, KEM: hpke.DHKEM(ecdh.P384()).ID()})
+		testCases = append(testCases, testCase{
+			testType: serverTest,
+			protocol: protocol,
+			name:     prefix + "ECH-Server-Decline-P384",
+			config: Config{
+				ServerName:      "secret.example",
+				ClientECHConfig: echConfigP384WrongKey.ECHConfig,
+				Bugs: ProtocolBugs{
+					ExpectECHRetryConfigs: CreateECHConfigList(echConfigP384.ECHConfig.Raw),
+				},
+			},
+			flags: []string{
+				"-ech-server-config", base64FlagValue(echConfigP384.ECHConfig.Raw),
+				"-ech-server-key", base64FlagValue(echConfigP384.keyBytes()),
+				"-ech-server-kem", strconv.Itoa(int(echConfigP384.ECHConfig.KEM)),
+				"-ech-is-retry-config", "1",
+				"-expect-server-name", "public.example",
+			},
+		})
+
+		// Test that the server handles a truncated P-384 enc value by falling
+		// back to ClientHelloOuter.
+		testCases = append(testCases, testCase{
+			testType: serverTest,
+			protocol: protocol,
+			name:     prefix + "ECH-Server-ShortEnc-P384",
+			config: Config{
+				ServerName:      "secret.example",
+				ClientECHConfig: echConfigP384.ECHConfig,
+				Bugs: ProtocolBugs{
+					ExpectECHRetryConfigs: CreateECHConfigList(echConfigP384.ECHConfig.Raw),
+					TruncateClientECHEnc:  true,
+				},
+			},
+			flags: []string{
+				"-ech-server-config", base64FlagValue(echConfigP384.ECHConfig.Raw),
+				"-ech-server-key", base64FlagValue(echConfigP384.keyBytes()),
+				"-ech-server-kem", strconv.Itoa(int(echConfigP384.ECHConfig.KEM)),
+				"-ech-is-retry-config", "1",
+				"-expect-server-name", "public.example",
 			},
 		})
 
@@ -635,7 +771,7 @@ read ack
 				},
 				flags: []string{
 					"-ech-server-config", base64FlagValue(echConfig.ECHConfig.Raw),
-					"-ech-server-key", base64FlagValue(echConfig.Key),
+					"-ech-server-key", base64FlagValue(echConfig.keyBytes()),
 					"-ech-is-retry-config", "1",
 					"-expect-server-name", "secret.example",
 					"-expect-ech-accept",
@@ -694,9 +830,54 @@ read ack
 				},
 				flags: []string{
 					"-ech-server-config", base64FlagValue(otherCipherConfig.ECHConfig.Raw),
-					"-ech-server-key", base64FlagValue(otherCipherConfig.Key),
+					"-ech-server-key", base64FlagValue(otherCipherConfig.keyBytes()),
 					"-ech-is-retry-config", "1",
 					"-expect-server-name", "public.example",
+				},
+			})
+
+			// Test P-384 with each supported cipher suite on both server and client.
+			testCases = append(testCases, testCase{
+				testType: serverTest,
+				protocol: protocol,
+				name:     prefix + "ECH-Server-P384-Cipher-" + cipher.name,
+				config: Config{
+					ServerName:      "secret.example",
+					ClientECHConfig: echConfigP384.ECHConfig,
+					ECHCipherSuites: []HPKECipherSuite{cipher.cipher},
+				},
+				flags: []string{
+					"-ech-server-config", base64FlagValue(echConfigP384.ECHConfig.Raw),
+					"-ech-server-key", base64FlagValue(echConfigP384.keyBytes()),
+					"-ech-server-kem", strconv.Itoa(int(echConfigP384.ECHConfig.KEM)),
+					"-ech-is-retry-config", "1",
+					"-expect-server-name", "secret.example",
+					"-expect-ech-accept",
+				},
+				expectations: connectionExpectations{
+					echAccepted: true,
+				},
+			})
+			p384CipherConfig := generateServerECHConfig(&ECHConfig{
+				ConfigID:     46,
+				KEM:          hpke.DHKEM(ecdh.P384()).ID(),
+				CipherSuites: []HPKECipherSuite{cipher.cipher},
+			})
+			testCases = append(testCases, testCase{
+				testType: clientTest,
+				protocol: protocol,
+				name:     prefix + "ECH-Client-P384-Cipher-" + cipher.name,
+				config: Config{
+					ServerECHConfigs: []ServerECHConfig{p384CipherConfig},
+					Credential:       &echSecretCertificate,
+				},
+				flags: []string{
+					"-ech-config-list", base64FlagValue(CreateECHConfigList(p384CipherConfig.ECHConfig.Raw)),
+					"-host-name", "secret.example",
+					"-expect-ech-accept",
+				},
+				expectations: connectionExpectations{
+					echAccepted: true,
 				},
 			})
 		}
@@ -717,7 +898,7 @@ read ack
 			},
 			flags: []string{
 				"-ech-server-config", base64FlagValue(echConfig.ECHConfig.Raw),
-				"-ech-server-key", base64FlagValue(echConfig.Key),
+				"-ech-server-key", base64FlagValue(echConfig.keyBytes()),
 				"-ech-is-retry-config", "1",
 				"-expect-server-name", "public.example",
 			},
@@ -739,7 +920,7 @@ read ack
 			},
 			flags: []string{
 				"-ech-server-config", base64FlagValue(echConfig.ECHConfig.Raw),
-				"-ech-server-key", base64FlagValue(echConfig.Key),
+				"-ech-server-key", base64FlagValue(echConfig.keyBytes()),
 				"-ech-is-retry-config", "1",
 			},
 		})
@@ -761,7 +942,7 @@ read ack
 			},
 			flags: []string{
 				"-ech-server-config", base64FlagValue(echConfig.ECHConfig.Raw),
-				"-ech-server-key", base64FlagValue(echConfig.Key),
+				"-ech-server-key", base64FlagValue(echConfig.keyBytes()),
 				"-ech-is-retry-config", "1",
 			},
 			shouldFail:         true,
@@ -785,7 +966,7 @@ read ack
 			},
 			flags: []string{
 				"-ech-server-config", base64FlagValue(echConfig.ECHConfig.Raw),
-				"-ech-server-key", base64FlagValue(echConfig.Key),
+				"-ech-server-key", base64FlagValue(echConfig.keyBytes()),
 				"-ech-is-retry-config", "1",
 			},
 			shouldFail:         true,
@@ -809,7 +990,7 @@ read ack
 			},
 			flags: []string{
 				"-ech-server-config", base64FlagValue(echConfig.ECHConfig.Raw),
-				"-ech-server-key", base64FlagValue(echConfig.Key),
+				"-ech-server-key", base64FlagValue(echConfig.keyBytes()),
 				"-ech-is-retry-config", "1",
 			},
 			shouldFail:         true,
@@ -833,7 +1014,7 @@ read ack
 				earlyData:     true,
 				flags: []string{
 					"-ech-server-config", base64FlagValue(echConfig.ECHConfig.Raw),
-					"-ech-server-key", base64FlagValue(echConfig.Key),
+					"-ech-server-key", base64FlagValue(echConfig.keyBytes()),
 					"-ech-is-retry-config", "1",
 					"-expect-ech-accept",
 				},
@@ -858,7 +1039,7 @@ read ack
 				expectEarlyDataRejected: true,
 				flags: []string{
 					"-ech-server-config", base64FlagValue(echConfig.ECHConfig.Raw),
-					"-ech-server-key", base64FlagValue(echConfig.Key),
+					"-ech-server-key", base64FlagValue(echConfig.keyBytes()),
 					"-ech-is-retry-config", "1",
 					"-expect-ech-accept",
 				},
@@ -896,7 +1077,7 @@ read ack
 			},
 			flags: []string{
 				"-ech-server-config", base64FlagValue(echConfig.ECHConfig.Raw),
-				"-ech-server-key", base64FlagValue(echConfig.Key),
+				"-ech-server-key", base64FlagValue(echConfig.keyBytes()),
 				"-ech-is-retry-config", "1",
 				"-expect-ech-accept",
 				"-require-any-client-certificate",
@@ -918,7 +1099,7 @@ read ack
 			},
 			flags: []string{
 				"-ech-server-config", base64FlagValue(echConfig1.ECHConfig.Raw),
-				"-ech-server-key", base64FlagValue(echConfig1.Key),
+				"-ech-server-key", base64FlagValue(echConfig1.keyBytes()),
 				"-ech-is-retry-config", "1",
 				"-require-any-client-certificate",
 			},
@@ -937,7 +1118,7 @@ read ack
 			},
 			flags: []string{
 				"-ech-server-config", base64FlagValue(echConfig.ECHConfig.Raw),
-				"-ech-server-key", base64FlagValue(echConfig.Key),
+				"-ech-server-key", base64FlagValue(echConfig.keyBytes()),
 				"-ech-is-retry-config", "1",
 				"-expect-ech-accept",
 			},
@@ -960,7 +1141,7 @@ read ack
 			},
 			flags: []string{
 				"-ech-server-config", base64FlagValue(echConfig.ECHConfig.Raw),
-				"-ech-server-key", base64FlagValue(echConfig.Key),
+				"-ech-server-key", base64FlagValue(echConfig.keyBytes()),
 				"-ech-is-retry-config", "1",
 				"-expect-ech-accept",
 			},
@@ -1297,6 +1478,78 @@ read ack
 			expectations: connectionExpectations{echAccepted: true},
 		})
 
+		// Test the client can negotiate ECH with DHKEM(P-384, HKDF-SHA384),
+		// with and without HelloRetryRequest.
+		testCases = append(testCases, testCase{
+			testType: clientTest,
+			protocol: protocol,
+			name:     prefix + "ECH-Client-P384",
+			config: Config{
+				MinVersion:       VersionTLS13,
+				MaxVersion:       VersionTLS13,
+				ServerECHConfigs: []ServerECHConfig{echConfigP384},
+				Bugs: ProtocolBugs{
+					ExpectServerName:      "secret.example",
+					ExpectOuterServerName: "public.example",
+				},
+				Credential: &echSecretCertificate,
+			},
+			flags: []string{
+				"-ech-config-list", base64FlagValue(CreateECHConfigList(echConfigP384.ECHConfig.Raw)),
+				"-host-name", "secret.example",
+				"-expect-ech-accept",
+			},
+			resumeSession: true,
+			expectations:  connectionExpectations{echAccepted: true},
+		})
+		testCases = append(testCases, testCase{
+			testType: clientTest,
+			protocol: protocol,
+			name:     prefix + "ECH-Client-P384-HelloRetryRequest",
+			config: Config{
+				MinVersion:       VersionTLS13,
+				MaxVersion:       VersionTLS13,
+				CurvePreferences: []CurveID{CurveP384},
+				ServerECHConfigs: []ServerECHConfig{echConfigP384},
+				Bugs: ProtocolBugs{
+					ExpectServerName:      "secret.example",
+					ExpectOuterServerName: "public.example",
+					ExpectMissingKeyShare: true,
+				},
+				Credential: &echSecretCertificate,
+			},
+			resumeSession: true,
+			flags: []string{
+				"-ech-config-list", base64FlagValue(CreateECHConfigList(echConfigP384.ECHConfig.Raw)),
+				"-host-name", "secret.example",
+				"-expect-ech-accept",
+				"-expect-hrr",
+			},
+			expectations: connectionExpectations{echAccepted: true},
+		})
+
+		// Test the client can recognize when P-384 ECH is rejected and receive
+		// P-384 retry configs.
+		testCases = append(testCases, testCase{
+			testType: clientTest,
+			protocol: protocol,
+			name:     prefix + "ECH-Client-P384-Reject",
+			config: Config{
+				ServerECHConfigs: []ServerECHConfig{echConfigP384Other},
+				Bugs: ProtocolBugs{
+					ExpectServerName: "public.example",
+				},
+				Credential: &echPublicCertificate,
+			},
+			flags: []string{
+				"-ech-config-list", base64FlagValue(CreateECHConfigList(echConfigP384.ECHConfig.Raw)),
+				"-expect-ech-retry-configs", base64FlagValue(CreateECHConfigList(echConfigP384Other.ECHConfig.Raw)),
+			},
+			shouldFail:         true,
+			expectedLocalError: "remote error: ECH required",
+			expectedError:      ":ECH_REJECTED:",
+		})
+
 		// Test the client can negotiate ECH with early data.
 		// TODO(crbug.com/381113363): Enable these tests for DTLS once we
 		// support early data in DTLS 1.3.
@@ -1445,6 +1698,36 @@ read ack
 					// |echConfig1| is also supported, but the client should
 					// select the first one.
 					echConfig1.ECHConfig.Raw,
+				)),
+				"-expect-ech-accept",
+			},
+			expectations: connectionExpectations{
+				echAccepted: true,
+			},
+		})
+
+		// Test that the client skips unsupported configs (including P-384 with
+		// unsupported HKDF-SHA384) and selects P-384 when it appears first.
+		p384UnsupportedKDF := generateServerECHConfig(&ECHConfig{
+			KEM:          hpke.DHKEM(ecdh.P384()).ID(),
+			CipherSuites: []HPKECipherSuite{{KDF: hpke.HKDFSHA384().ID(), AEAD: hpke.AES256GCM().ID()}},
+		}).ECHConfig
+		testCases = append(testCases, testCase{
+			testType: clientTest,
+			protocol: protocol,
+			name:     prefix + "ECH-Client-SelectECHConfig-P384",
+			config: Config{
+				ServerECHConfigs: []ServerECHConfig{echConfigP384},
+			},
+			flags: []string{
+				"-ech-config-list", base64FlagValue(CreateECHConfigList(
+					unsupportedVersion,
+					unsupportedKEM.Raw,
+					unsupportedCipherSuites.Raw,
+					unsupportedMandatoryExtension.Raw,
+					p384UnsupportedKDF.Raw,
+					echConfigP384.ECHConfig.Raw,
+					echConfig.ECHConfig.Raw,
 				)),
 				"-expect-ech-accept",
 			},
@@ -2423,6 +2706,7 @@ read hs 4
 		unsupportedConfig := generateServerECHConfig(&ECHConfig{
 			ConfigID:     42,
 			KEM:          0x9999,
+			PublicKey:    []byte{1, 2, 3, 4},
 			CipherSuites: []HPKECipherSuite{{KDF: 0x1111, AEAD: 0x2222}},
 		})
 		testCases = append(testCases, testCase{

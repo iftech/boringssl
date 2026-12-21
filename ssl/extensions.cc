@@ -282,6 +282,11 @@ bool tls1_check_group_id(const SSL_HANDSHAKE *hs, uint16_t group_id) {
 // algorithms for verifying.
 static const uint16_t kVerifySignatureAlgorithms[] = {
     // List our preferred algorithms first.
+    SSL_SIGN_ML_DSA_44,
+    SSL_SIGN_ML_DSA_65,
+    SSL_SIGN_ML_DSA_87,
+
+    // Classical signature algorithms.
     SSL_SIGN_ECDSA_SECP256R1_SHA256,
     SSL_SIGN_RSA_PSS_RSAE_SHA256,
     SSL_SIGN_RSA_PKCS1_SHA256,
@@ -293,9 +298,6 @@ static const uint16_t kVerifySignatureAlgorithms[] = {
 
     SSL_SIGN_RSA_PSS_RSAE_SHA512,
     SSL_SIGN_RSA_PKCS1_SHA512,
-
-    // For now, SHA-1 is still accepted but least preferable.
-    SSL_SIGN_RSA_PKCS1_SHA1,
 };
 
 // kSignSignatureAlgorithms is the default list of supported signature
@@ -1795,7 +1797,7 @@ static bool ext_srtp_parse_clienthello(SSL_HANDSHAKE *hs, uint8_t *out_alert,
 
   CBS profile_ids, srtp_mki;
   if (!CBS_get_u16_length_prefixed(contents, &profile_ids) ||
-      CBS_len(&profile_ids) < 2 ||
+      CBS_len(&profile_ids) < 2 || CBS_len(&profile_ids) % 2 != 0 ||
       !CBS_get_u8_length_prefixed(contents, &srtp_mki) ||
       CBS_len(contents) != 0) {
     OPENSSL_PUT_ERROR(SSL, SSL_R_BAD_SRTP_PROTECTION_PROFILE_LIST);
@@ -3535,6 +3537,10 @@ bool ssl_ext_pake_parse_serverhello(SSL_HANDSHAKE *hs,
 
   // Releasing the result of `ComputeConfirmation` lets the client confirm one
   // PAKE guess. If all failures are used up, no more guesses are allowed.
+  //
+  // If many ServerHellos are processed concurrently, this may allow slightly
+  // more than `error_limit` guesses, but the attacker is assumed to have no
+  // influence over the client application's concurrency levels.
   if (!hs->credential->HasPAKEAttempts()) {
     OPENSSL_PUT_ERROR(SSL, SSL_R_PAKE_EXHAUSTED);
     *out_alert = SSL_AD_INTERNAL_ERROR;

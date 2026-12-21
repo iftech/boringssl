@@ -121,22 +121,9 @@ class OPENSSL_EXPORT VerifyCertificateChainDelegate {
   // `mtc_ca_cert`. `valid_additional_cosigners` will contain the cosigner_ids
   // of the additional valid cosigners, if any, and will not contain the MTC
   // CA's ID.
-  //
-  // TODO(crbug.com/575507260): Make this pure virtual once callers no longer
-  // override `IsCosignatureVerificationResultAcceptable`. Until then, the
-  // default implementation returns false.
   virtual bool IsMTCCosignatureVerificationResultAcceptable(
       const ParsedCertificate& mtc_ca_cert,
-      std::vector<std::vector<uint8_t>> valid_additional_cosigners);
-
-  // Deprecated version of `IsMTCCosignatureVerificationResultAcceptable` that
-  // takes an MTCAnchor.
-  //
-  // TODO(crbug.com/575507260): Remove this once callers override
-  // `IsMTCCosignatureVerificationResultAcceptable` instead.
-  virtual bool IsCosignatureVerificationResultAcceptable(
-      const MTCAnchor* mtc_anchor,
-      std::vector<std::vector<uint8_t>> valid_additional_cosigners);
+      std::vector<std::vector<uint8_t>> valid_additional_cosigners) = 0;
 
   // This is called during verification or path building to decide if debug
   // logs will be sent to the delegate. No calls to DebugLog (below) will be
@@ -313,7 +300,7 @@ class OPENSSL_EXPORT VerifyCertificateChainDelegate {
 // The presence of any other unrecognized extension marked as critical fails
 // validation.
 OPENSSL_EXPORT void VerifyCertificateChain(
-    const ParsedCertificateList &certs, const TrustAnchor &last_cert_trust,
+    const ParsedCertificateList &certs, const CertificateTrust &last_cert_trust,
     VerifyCertificateChainDelegate *delegate, const der::GeneralizedTime &time,
     KeyPurpose required_key_purpose,
     InitialExplicitPolicy initial_explicit_policy,

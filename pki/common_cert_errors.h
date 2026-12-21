@@ -180,7 +180,7 @@ OPENSSL_EXPORT extern const CertErrorId kIterationLimitExceeded;
 OPENSSL_EXPORT extern const CertErrorId kDepthLimitExceeded;
 
 // The certificate is a landmark relative MTC (no signatures) but the subtree
-// was not present in `mtc_anchor`'s configured trusted subtrees.
+// was not present in the MTC CA's trusted subtrees.
 // (Note that this error does not include the case where the subtree is present
 // in the trusted subtrees but has the incorrect hash.)
 OPENSSL_EXPORT extern const CertErrorId kMtcLandmarkNotRecognized;
@@ -190,6 +190,10 @@ OPENSSL_EXPORT extern const CertErrorId kMtcLandmarkNotRecognized;
 // returned false.
 OPENSSL_EXPORT extern const CertErrorId
     kMtcUnacceptableCosignatureVerificationResult;
+
+// The certificate was issued by a certificate with an MTC CA extension that is
+// not a trust anchor. We currently only support MTC CAs as trust anchors.
+OPENSSL_EXPORT extern const CertErrorId kMtcCaIsNotTrustAnchor;
 
 }  // namespace cert_errors
 BSSL_NAMESPACE_END

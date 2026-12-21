@@ -1374,6 +1374,73 @@ bssl::UniquePtr<STACK_OF(X509_CRL)> CRLsToStack(
   return stack;
 }
 
+bssl::UniquePtr<X509> ReencodeCertificate(X509 *cert) {
+  uint8_t *der = nullptr;
+  int len = i2d_X509(cert, &der);
+  UniquePtr<uint8_t> free_der(der);
+  if (len <= 0) {
+    return nullptr;
+  }
+
+  const uint8_t *inp = der;
+  return UniquePtr<X509>(d2i_X509(nullptr, &inp, len));
+}
+
+bssl::UniquePtr<X509> ReencodeCertificateWithAlgorithms(
+    X509 *cert, Span<const EVP_PKEY_ALG *const> algs) {
+  uint8_t *der = nullptr;
+  int len = i2d_X509(cert, &der);
+  UniquePtr<uint8_t> free_der(der);
+  if (len <= 0) {
+    return nullptr;
+  }
+
+  UniquePtr<CRYPTO_BUFFER> buf(CRYPTO_BUFFER_new(der, len, nullptr));
+  if (buf == nullptr) {
+    return nullptr;
+  }
+  return UniquePtr<X509>(
+      X509_parse_with_algorithms(buf.get(), algs.data(), algs.size()));
+}
+
+bssl::UniquePtr<X509_CRL> ReencodeCRL(X509_CRL *crl) {
+  uint8_t *der = nullptr;
+  int len = i2d_X509_CRL(crl, &der);
+  UniquePtr<uint8_t> free_der(der);
+  if (len <= 0) {
+    return nullptr;
+  }
+
+  const uint8_t *inp = der;
+  return UniquePtr<X509_CRL>(d2i_X509_CRL(nullptr, &inp, len));
+}
+
+// SignAndReencodeCRL signs `crl` with `key` and `md`, then returns a re-encoded
+// copy of it, or nullptr on error.
+//
+// TODO(crbug.com/443261873): Some state in CRLs does not get correctly set up
+// unless it is parsed from data. `X509_CRL_sign` should reset it internally,
+// after which callers can sign the CRL in place.
+bssl::UniquePtr<X509_CRL> SignAndReencodeCRL(X509_CRL *crl, EVP_PKEY *key,
+                                             const EVP_MD *md) {
+  if (!X509_CRL_sign(crl, key, md)) {
+    return nullptr;
+  }
+  return ReencodeCRL(crl);
+}
+
+bssl::UniquePtr<X509_REQ> ReencodeCSR(X509_REQ *req) {
+  uint8_t *der = nullptr;
+  int len = i2d_X509_REQ(req, &der);
+  UniquePtr<uint8_t> free_der(der);
+  if (len <= 0) {
+    return nullptr;
+  }
+
+  const uint8_t *inp = der;
+  return UniquePtr<X509_REQ>(d2i_X509_REQ(nullptr, &inp, len));
+}
+
 // Timestamp to use with X509VerifyMTCTest.
 const int64_t kVerifyMtcReferenceTime = 1735689600 /* Jan 1st, 2025 */;
 // Timestamp that works with the rest of the tests.
@@ -2395,7 +2462,8 @@ bool AddAuthorityKeyIdentifier(X509_CRL *crl, Span<const uint8_t> key_id) {
 
 bool AddIssuingDistributionPoint(X509_CRL *crl,
                                  UniquePtr<DIST_POINT_NAME> distpoint,
-                                 bool only_user = false, bool only_ca = false) {
+                                 bool only_user = false, bool only_ca = false,
+                                 bool only_attr = false) {
   UniquePtr<ISSUING_DIST_POINT> idp(ISSUING_DIST_POINT_new());
   if (idp == nullptr) {
     return false;
@@ -2403,6 +2471,7 @@ bool AddIssuingDistributionPoint(X509_CRL *crl,
   idp->distpoint = distpoint.release();
   idp->onlyuser = only_user ? ASN1_BOOLEAN_TRUE : ASN1_BOOLEAN_FALSE;
   idp->onlyCA = only_ca ? ASN1_BOOLEAN_TRUE : ASN1_BOOLEAN_FALSE;
+  idp->onlyattr = only_attr ? ASN1_BOOLEAN_TRUE : ASN1_BOOLEAN_FALSE;
   return X509_CRL_add1_ext_i2d(crl, NID_issuing_distribution_point, idp.get(),
                                /*crit=*/1, /*flags=*/0);
 }
@@ -2731,6 +2800,17 @@ TEST_P(X509VerifyTest, NameConstraints) {
             << "got \"" << X509_verify_cert_error_string(got_result)
             << "\", want \"" << X509_verify_cert_error_string(want_result)
             << "\"";
+
+        // Test the low-level API.
+        EXPECT_EQ(want_result, NAME_CONSTRAINTS_check(leaf.get(), nc.get()));
+
+        // Reparse `leaf` to clear any cached fields that `X509_verify_cert` may
+        // have filled in.
+        leaf = ReencodeCertificate(leaf.get());
+        ASSERT_TRUE(leaf);
+
+        // The low-level API should work on a freshly parsed certificate.
+        EXPECT_EQ(want_result, NAME_CONSTRAINTS_check(leaf.get(), nc.get()));
       }
     }
   }
@@ -2873,73 +2953,6 @@ TEST(X509Test, TestMLDSA65BadParameters) {
   EXPECT_TRUE(
       ErrorEquals(ERR_get_error(), ERR_LIB_X509, X509_R_INVALID_PARAMETER));
   ERR_clear_error();
-}
-
-bssl::UniquePtr<X509> ReencodeCertificate(X509 *cert) {
-  uint8_t *der = nullptr;
-  int len = i2d_X509(cert, &der);
-  UniquePtr<uint8_t> free_der(der);
-  if (len <= 0) {
-    return nullptr;
-  }
-
-  const uint8_t *inp = der;
-  return UniquePtr<X509>(d2i_X509(nullptr, &inp, len));
-}
-
-bssl::UniquePtr<X509> ReencodeCertificateWithAlgorithms(
-    X509 *cert, Span<const EVP_PKEY_ALG *const> algs) {
-  uint8_t *der = nullptr;
-  int len = i2d_X509(cert, &der);
-  UniquePtr<uint8_t> free_der(der);
-  if (len <= 0) {
-    return nullptr;
-  }
-
-  UniquePtr<CRYPTO_BUFFER> buf(CRYPTO_BUFFER_new(der, len, nullptr));
-  if (buf == nullptr) {
-    return nullptr;
-  }
-  return UniquePtr<X509>(
-      X509_parse_with_algorithms(buf.get(), algs.data(), algs.size()));
-}
-
-bssl::UniquePtr<X509_CRL> ReencodeCRL(X509_CRL *crl) {
-  uint8_t *der = nullptr;
-  int len = i2d_X509_CRL(crl, &der);
-  UniquePtr<uint8_t> free_der(der);
-  if (len <= 0) {
-    return nullptr;
-  }
-
-  const uint8_t *inp = der;
-  return UniquePtr<X509_CRL>(d2i_X509_CRL(nullptr, &inp, len));
-}
-
-// SignAndReencodeCRL signs `crl` with `key` and `md`, then returns a re-encoded
-// copy of it, or nullptr on error.
-//
-// TODO(crbug.com/443261873): Some state in CRLs does not get correctly set up
-// unless it is parsed from data. `X509_CRL_sign` should reset it internally,
-// after which callers can sign the CRL in place.
-bssl::UniquePtr<X509_CRL> SignAndReencodeCRL(X509_CRL *crl, EVP_PKEY *key,
-                                             const EVP_MD *md) {
-  if (!X509_CRL_sign(crl, key, md)) {
-    return nullptr;
-  }
-  return ReencodeCRL(crl);
-}
-
-bssl::UniquePtr<X509_REQ> ReencodeCSR(X509_REQ *req) {
-  uint8_t *der = nullptr;
-  int len = i2d_X509_REQ(req, &der);
-  UniquePtr<uint8_t> free_der(der);
-  if (len <= 0) {
-    return nullptr;
-  }
-
-  const uint8_t *inp = der;
-  return UniquePtr<X509_REQ>(d2i_X509_REQ(nullptr, &inp, len));
 }
 
 bool SignatureRoundTrips(EVP_MD_CTX *md_ctx, EVP_PKEY *pkey) {
@@ -3497,6 +3510,25 @@ TEST(X509Test, MLDSA87Sign) {
   ASSERT_TRUE(
       EVP_DigestSignInit(md_ctx.get(), nullptr, nullptr, nullptr, priv.get()));
   ASSERT_TRUE(SignatureRoundTrips(md_ctx.get(), pub.get()));
+}
+
+TEST(X509Test, SLHDSASign) {
+  const struct {
+    const EVP_PKEY_ALG *(*alg)();
+    const EVP_MD *(*md)();
+  } kCases[] = {
+      {&EVP_pkey_slh_dsa_sha2_128s, nullptr},
+      {&EVP_pkey_slh_dsa_shake_256f, nullptr},
+      {&EVP_pkey_slh_dsa_sha2_128s_with_sha256, &EVP_sha256},
+  };
+  for (const auto &t : kCases) {
+    UniquePtr<EVP_PKEY> pkey(EVP_PKEY_generate_from_alg(t.alg()));
+    ASSERT_TRUE(pkey);
+    ScopedEVP_MD_CTX md_ctx;
+    ASSERT_TRUE(EVP_DigestSignInit(
+        md_ctx.get(), nullptr, t.md ? t.md() : nullptr, nullptr, pkey.get()));
+    ASSERT_TRUE(SignatureRoundTrips(md_ctx.get(), pkey.get()));
+  }
 }
 
 bool PEMToDER(UniquePtr<uint8_t> *out, size_t *out_len, const char *pem) {
@@ -6599,6 +6631,11 @@ TEST(X509Test, NamePrint) {
   //       PrintableString { "Some State" }
   //     }
   //     SEQUENCE {
+  //       # A custom OID
+  //       OBJECT_IDENTIFIER { 1.2.840.113554.4.1.72585.2 }
+  //       UniversalString { U"\u2603" }
+  //     }
+  //     SEQUENCE {
   //       # stateOrProvinceName
   //       OBJECT_IDENTIFIER { 2.5.4.8 }
   //       UTF8String { "Some Other State \xe2\x98\x83" }
@@ -6607,11 +6644,6 @@ TEST(X509Test, NamePrint) {
   //       # stateOrProvinceName
   //       OBJECT_IDENTIFIER { 2.5.4.8 }
   //       BMPString { u"Another State \u2603" }
-  //     }
-  //     SEQUENCE {
-  //       # A custom OID
-  //       OBJECT_IDENTIFIER { 1.2.840.113554.4.1.72585.2 }
-  //       UniversalString { U"\u2603" }
   //     }
   //   }
   //   # Custom OIDs may have non-string values.
@@ -6649,14 +6681,14 @@ TEST(X509Test, NamePrint) {
       0x30, 0x82, 0x01, 0x00, 0x31, 0x0b, 0x30, 0x09, 0x06, 0x03, 0x55, 0x04,
       0x06, 0x13, 0x02, 0x55, 0x53, 0x31, 0x6d, 0x30, 0x11, 0x06, 0x03, 0x55,
       0x04, 0x08, 0x13, 0x0a, 0x53, 0x6f, 0x6d, 0x65, 0x20, 0x53, 0x74, 0x61,
-      0x74, 0x65, 0x30, 0x1b, 0x06, 0x03, 0x55, 0x04, 0x08, 0x0c, 0x14, 0x53,
-      0x6f, 0x6d, 0x65, 0x20, 0x4f, 0x74, 0x68, 0x65, 0x72, 0x20, 0x53, 0x74,
-      0x61, 0x74, 0x65, 0x20, 0xe2, 0x98, 0x83, 0x30, 0x25, 0x06, 0x03, 0x55,
-      0x04, 0x08, 0x1e, 0x1e, 0x00, 0x41, 0x00, 0x6e, 0x00, 0x6f, 0x00, 0x74,
-      0x00, 0x68, 0x00, 0x65, 0x00, 0x72, 0x00, 0x20, 0x00, 0x53, 0x00, 0x74,
-      0x00, 0x61, 0x00, 0x74, 0x00, 0x65, 0x00, 0x20, 0x26, 0x03, 0x30, 0x14,
-      0x06, 0x0c, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x12, 0x04, 0x01, 0x84, 0xb7,
-      0x09, 0x02, 0x1c, 0x04, 0x00, 0x00, 0x26, 0x03, 0x31, 0x18, 0x30, 0x16,
+      0x74, 0x65, 0x30, 0x14, 0x06, 0x0c, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x12,
+      0x04, 0x01, 0x84, 0xb7, 0x09, 0x02, 0x1c, 0x04, 0x00, 0x00, 0x26, 0x03,
+      0x30, 0x1b, 0x06, 0x03, 0x55, 0x04, 0x08, 0x0c, 0x14, 0x53, 0x6f, 0x6d,
+      0x65, 0x20, 0x4f, 0x74, 0x68, 0x65, 0x72, 0x20, 0x53, 0x74, 0x61, 0x74,
+      0x65, 0x20, 0xe2, 0x98, 0x83, 0x30, 0x25, 0x06, 0x03, 0x55, 0x04, 0x08,
+      0x1e, 0x1e, 0x00, 0x41, 0x00, 0x6e, 0x00, 0x6f, 0x00, 0x74, 0x00, 0x68,
+      0x00, 0x65, 0x00, 0x72, 0x00, 0x20, 0x00, 0x53, 0x00, 0x74, 0x00, 0x61,
+      0x00, 0x74, 0x00, 0x65, 0x00, 0x20, 0x26, 0x03, 0x31, 0x18, 0x30, 0x16,
       0x06, 0x0c, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x12, 0x04, 0x01, 0x84, 0xb7,
       0x09, 0x03, 0x30, 0x06, 0x02, 0x01, 0x01, 0x02, 0x01, 0x02, 0x31, 0x11,
       0x30, 0x0f, 0x06, 0x03, 0x55, 0x04, 0x0a, 0x13, 0x08, 0x4f, 0x72, 0x67,
@@ -6689,9 +6721,9 @@ TEST(X509Test, NamePrint) {
        "Name/CN=A/CN=B\\,CN=A\\,CN=B\\+CN=A\\+CN=B\\;CN=A\\;CN=B\\0ACN=A\\0A,"
        "O=Org Name,"
        "1.2.840.113554.4.1.72585.3=#3006020101020102,"
-       "1.2.840.113554.4.1.72585.2=#1C0400002603+"
        "ST=Another State \\E2\\98\\83+"
        "ST=Some Other State \\E2\\98\\83+"
+       "1.2.840.113554.4.1.72585.2=#1C0400002603+"
        "ST=Some State,"
        "C=US"},
       {/*indent=*/2,
@@ -6702,9 +6734,9 @@ TEST(X509Test, NamePrint) {
        "Name/CN=A/CN=B\\,CN=A\\,CN=B\\+CN=A\\+CN=B\\;CN=A\\;CN=B\\0ACN=A\\0A,"
        "O=Org Name,"
        "1.2.840.113554.4.1.72585.3=#3006020101020102,"
-       "1.2.840.113554.4.1.72585.2=#1C0400002603+"
        "ST=Another State \\E2\\98\\83+"
        "ST=Some Other State \\E2\\98\\83+"
+       "1.2.840.113554.4.1.72585.2=#1C0400002603+"
        "ST=Some State,"
        "C=US"},
       // `XN_FLAG_ONELINE` is an OpenSSL-specific single-line format. It also
@@ -6716,9 +6748,9 @@ TEST(X509Test, NamePrint) {
        /*flags=*/XN_FLAG_ONELINE,
        "C = US, "
        "ST = Some State + "
+       "1.2.840.113554.4.1.72585.2 = \\E2\\98\\83 + "
        "ST = Some Other State \\E2\\98\\83 + "
-       "ST = Another State \\E2\\98\\83 + "
-       "1.2.840.113554.4.1.72585.2 = \\E2\\98\\83, "
+       "ST = Another State \\E2\\98\\83, "
        "1.2.840.113554.4.1.72585.3 = #3006020101020102, "
        "O = Org Name, "
        "CN = \"Common "
@@ -6731,9 +6763,9 @@ TEST(X509Test, NamePrint) {
            ASN1_STRFLGS_ESC_QUOTE,
        "C=US; "
        "ST=Some State + "
+       "1.2.840.113554.4.1.72585.2=\\E2\\98\\83 + "
        "ST=Some Other State \\E2\\98\\83 + "
-       "ST=Another State \\E2\\98\\83 + "
-       "1.2.840.113554.4.1.72585.2=\\E2\\98\\83; "
+       "ST=Another State \\E2\\98\\83; "
        "1.2.840.113554.4.1.72585.3=#3006020101020102; "
        "O=Org Name; "
        "CN=\"Common "
@@ -6745,9 +6777,9 @@ TEST(X509Test, NamePrint) {
            ASN1_STRFLGS_UTF8_CONVERT | XN_FLAG_SEP_MULTILINE | XN_FLAG_FN_SN,
        "C=US\n"
        "ST=Some State + "
+       "1.2.840.113554.4.1.72585.2=\xE2\x98\x83 + "
        "ST=Some Other State \xE2\x98\x83 + "
-       "ST=Another State \xE2\x98\x83 + "
-       "1.2.840.113554.4.1.72585.2=\xE2\x98\x83\n"
+       "ST=Another State \xE2\x98\x83\n"
        "1.2.840.113554.4.1.72585.3=0\\06\\02\\01\\01\\02\\01\\02\n"
        "O=Org Name\n"
        "CN=Common "
@@ -6764,11 +6796,11 @@ TEST(X509Test, NamePrint) {
       {/*indent=*/0,
        /*flags=*/XN_FLAG_COMPAT,
        "C=US, "
-       "ST=Some State, "
+       "ST=Some State/"
+       "1.2.840.113554.4.1.72585.2=\\x00\\x00&\\x03, "
        "ST=Some Other State \\xE2\\x98\\x83, "
        "ST=\\x00A\\x00n\\x00o\\x00t\\x00h\\x00e\\x00r\\x00 "
        "\\x00S\\x00t\\x00a\\x00t\\x00e\\x00 &\\x03/"
-       "1.2.840.113554.4.1.72585.2=\\x00\\x00&\\x03/"
        "1.2.840.113554.4.1.72585.3=0\\x06\\x02\\x01\\x01\\x02\\x01\\x02, "
        "O=Org Name, "
        "CN=Common Name, "
@@ -6803,10 +6835,10 @@ TEST(X509Test, NamePrint) {
   static const char *kOnelineComponents[] = {
       "/C=US",
       "/ST=Some State",
+      "/1.2.840.113554.4.1.72585.2=\\x00\\x00&\\x03",
       "/ST=Some Other State \\xE2\\x98\\x83",
       ("/ST=\\x00A\\x00n\\x00o\\x00t\\x00h\\x00e\\x00r\\x00 "
        "\\x00S\\x00t\\x00a\\x00t\\x00e\\x00 &\\x03"),
-      "/1.2.840.113554.4.1.72585.2=\\x00\\x00&\\x03",
       "/1.2.840.113554.4.1.72585.3=0\\x06\\x02\\x01\\x01\\x02\\x01\\x02",
       "/O=Org Name",
       "/CN=Common Name/CN=A/CN=B,CN=A,CN=B+CN=A+CN=B;CN=A;CN=B\\x0ACN=A\\x0A",
@@ -8781,6 +8813,15 @@ noticeNumbers = 1,2,3
         0x16, 0x05, 0x4d, 0x79, 0x4f, 0x72, 0x67, 0x30, 0x09, 0x02, 0x01, 0x01,
         0x02, 0x01, 0x02, 0x02, 0x01, 0x03, 0x1a, 0x0b, 0x48, 0x65, 0x6c, 0x6c,
         0x6f, 0x20, 0x57, 0x6f, 0x72, 0x6c, 0x64}},
+
+      // Policy sections require a policyIdentifier.
+      {"certificatePolicies",
+       "@policy",
+       R"(
+[policy]
+CPS = http://example.com/cps
+)",
+       {}},
   };
   for (const auto &t : kTests) {
     SCOPED_TRACE(t.name);
@@ -8951,6 +8992,48 @@ noticeNumbers = 1,2,3
   }
 }
 
+TEST(X509Test, ExtensionFromConfNID) {
+  // Invalid or unknown NIDs with generic DER:/ASN1: values must fail cleanly
+  // rather than dereferencing a NULL short name.
+  for (int nid : {NID_undef, -1, INT_MAX}) {
+    SCOPED_TRACE(nid);
+    EXPECT_FALSE(X509V3_EXT_nconf_nid(nullptr, nullptr, nid, "DER:0102"));
+    ERR_clear_error();
+    EXPECT_FALSE(X509V3_EXT_nconf_nid(nullptr, nullptr, nid, "ASN1:NULL"));
+    ERR_clear_error();
+  }
+
+  // Known NIDs work with generic DER:/ASN1: syntax.
+  UniquePtr<X509_EXTENSION> ext(X509V3_EXT_nconf_nid(
+      nullptr, nullptr, NID_basic_constraints, "critical,DER:30030101ff"));
+  ASSERT_TRUE(ext);
+  uint8_t *der = nullptr;
+  int len = i2d_X509_EXTENSION(ext.get(), &der);
+  ASSERT_GE(len, 0);
+  UniquePtr<uint8_t> free_der(der);
+  static const uint8_t kExpectedBasicConstraints[] = {
+      0x30, 0x0f, 0x06, 0x03, 0x55, 0x1d, 0x13, 0x01, 0x01,
+      0xff, 0x04, 0x05, 0x30, 0x03, 0x01, 0x01, 0xff};
+  EXPECT_EQ(Bytes(kExpectedBasicConstraints), Bytes(der, len));
+
+  // A dynamically registered NID without a short name should also work rather
+  // than crashing when `OBJ_nid2sn` returns nullptr. Note this impacts global
+  // state.
+  int nameless_nid = OBJ_create("1.2.840.113554.4.1.72585.4", nullptr, nullptr);
+  ASSERT_NE(nameless_nid, NID_undef);
+  ext.reset(
+      X509V3_EXT_nconf_nid(nullptr, nullptr, nameless_nid, "DER:0001020304"));
+  ASSERT_TRUE(ext);
+  der = nullptr;
+  len = i2d_X509_EXTENSION(ext.get(), &der);
+  ASSERT_GE(len, 0);
+  free_der.reset(der);
+  static const uint8_t kExpectedNameless[] = {
+      0x30, 0x15, 0x06, 0x0c, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x12, 0x04, 0x01,
+      0x84, 0xb7, 0x09, 0x04, 0x04, 0x05, 0x00, 0x01, 0x02, 0x03, 0x04};
+  EXPECT_EQ(Bytes(kExpectedNameless), Bytes(der, len));
+}
+
 TEST(X509Test, AddUnserializableExtension) {
   UniquePtr<EVP_PKEY> key = PrivateKeyFromPEM(kP256Key);
   ASSERT_TRUE(key);
@@ -9081,6 +9164,7 @@ TEST(X509Test, NameAttributeValues) {
       {CBS_ASN1_UTF8STRING, "abc", V_ASN1_UTF8STRING, "abc"},
       {CBS_ASN1_NUMERICSTRING, "123", V_ASN1_NUMERICSTRING, "123"},
       {CBS_ASN1_PRINTABLESTRING, "abc", V_ASN1_PRINTABLESTRING, "abc"},
+      {CBS_ASN1_PRINTABLESTRING, "a_b&c", V_ASN1_PRINTABLESTRING, "a_b&c"},
       {CBS_ASN1_T61STRING, "abc", V_ASN1_T61STRING, "abc"},
       {CBS_ASN1_IA5STRING, "abc", V_ASN1_IA5STRING, "abc"},
       {CBS_ASN1_UNIVERSALSTRING, std::string("\0\0\0a", 4),
@@ -9203,6 +9287,8 @@ TEST(X509Test, NameAttributeValues) {
       {CBS_ASN1_ENUMERATED, std::string("\0\0", 2)},
       {CBS_ASN1_BITSTRING, ""},
       {CBS_ASN1_UTF8STRING, "not utf-8 \xff"},
+      {CBS_ASN1_PRINTABLESTRING, "not ascii \x80"},
+      {CBS_ASN1_PRINTABLESTRING, "caf\xc3\xa9"},
       {CBS_ASN1_BMPSTRING, "not utf-16 "},
       {CBS_ASN1_UNIVERSALSTRING, "not utf-32"},
       {CBS_ASN1_UTCTIME, "not utctime"},
@@ -11064,6 +11150,81 @@ TEST_P(X509VerifyTest, CRLScopeOnlyUserOrCA) {
                    X509_V_FLAG_CRL_CHECK | X509_V_FLAG_CRL_CHECK_ALL));
 }
 
+// Test that the onlyContainsAttributeCerts flag is checked.
+TEST_P(X509VerifyTest, CRLScopeOnlyAttr) {
+  UniquePtr<EVP_PKEY> key = PrivateKeyFromPEM(kP256Key);
+  ASSERT_TRUE(key);
+
+  // Make a three-certificate chain.
+  UniquePtr<X509> root =
+      MakeTestCert("Root", "Root", key.get(), /*is_ca=*/true);
+  ASSERT_TRUE(root);
+  ASSERT_TRUE(X509_sign(root.get(), key.get(), EVP_sha256()));
+
+  UniquePtr<X509> ca = MakeTestCert("Root", "CA", key.get(), /*is_ca=*/true);
+  ASSERT_TRUE(ca);
+  ASSERT_TRUE(X509_sign(ca.get(), key.get(), EVP_sha256()));
+
+  UniquePtr<X509> leaf = MakeTestCert("CA", "Leaf", key.get(), /*is_ca=*/false);
+  ASSERT_TRUE(leaf);
+  ASSERT_TRUE(X509_sign(leaf.get(), key.get(), EVP_sha256()));
+
+  // Make valid CRLs for the root and intermediate.
+  UniquePtr<X509_CRL> crl_root = MakeTestCRL("Root", -1, 1);
+  ASSERT_TRUE(crl_root);
+  crl_root = SignAndReencodeCRL(crl_root.get(), key.get(), EVP_sha256());
+  ASSERT_TRUE(crl_root);
+
+  UniquePtr<X509_CRL> crl_ca = MakeTestCRL("CA", -1, 1);
+  ASSERT_TRUE(crl_ca);
+  crl_ca = SignAndReencodeCRL(crl_ca.get(), key.get(), EVP_sha256());
+  ASSERT_TRUE(crl_ca);
+
+  // Make onlyContainsAttributeCerts CRLs for the root and intermediate. Neither
+  // applies to public key certificates (CA or end-entity).
+  UniquePtr<X509_CRL> crl_root_attr = MakeTestCRL("Root", -1, 1);
+  ASSERT_TRUE(crl_root_attr);
+  ASSERT_TRUE(AddIssuingDistributionPoint(
+      crl_root_attr.get(), /*distpoint=*/nullptr, /*only_user=*/false,
+      /*only_ca=*/false, /*only_attr=*/true));
+  crl_root_attr =
+      SignAndReencodeCRL(crl_root_attr.get(), key.get(), EVP_sha256());
+  ASSERT_TRUE(crl_root_attr);
+
+  UniquePtr<X509_CRL> crl_ca_attr = MakeTestCRL("CA", -1, 1);
+  ASSERT_TRUE(crl_ca_attr);
+  ASSERT_TRUE(AddIssuingDistributionPoint(
+      crl_ca_attr.get(), /*distpoint=*/nullptr, /*only_user=*/false,
+      /*only_ca=*/false, /*only_attr=*/true));
+  crl_ca_attr = SignAndReencodeCRL(crl_ca_attr.get(), key.get(), EVP_sha256());
+  ASSERT_TRUE(crl_ca_attr);
+
+  // The normal CRLs are accepted.
+  EXPECT_EQ(X509_V_OK,
+            Verify(leaf.get(), {root.get()}, {ca.get()},
+                   {crl_root.get(), crl_ca.get()},
+                   X509_V_FLAG_CRL_CHECK | X509_V_FLAG_CRL_CHECK_ALL));
+
+  // An onlyContainsAttributeCerts CRL does not match either a CA certificate or
+  // a user certificate.
+  EXPECT_EQ(X509_V_ERR_DIFFERENT_CRL_SCOPE,
+            Verify(leaf.get(), {root.get()}, {ca.get()},
+                   {crl_root_attr.get(), crl_ca.get()},
+                   X509_V_FLAG_CRL_CHECK | X509_V_FLAG_CRL_CHECK_ALL));
+  EXPECT_EQ(X509_V_ERR_DIFFERENT_CRL_SCOPE,
+            Verify(leaf.get(), {root.get()}, {ca.get()},
+                   {crl_root.get(), crl_ca_attr.get()},
+                   X509_V_FLAG_CRL_CHECK | X509_V_FLAG_CRL_CHECK_ALL));
+
+  // If both valid and onlyContainsAttributeCerts CRLs are present, the valid
+  // ones are selected.
+  EXPECT_EQ(X509_V_OK,
+            Verify(leaf.get(), {root.get()}, {ca.get()},
+                   {crl_root_attr.get(), crl_root.get(), crl_ca_attr.get(),
+                    crl_ca.get()},
+                   X509_V_FLAG_CRL_CHECK | X509_V_FLAG_CRL_CHECK_ALL));
+}
+
 TEST_P(X509VerifyTest, CRLCheckAll) {
   auto sign_cert = [](std::string_view issuer, const EVP_PKEY *issuer_key,
                       std::string_view subject, const EVP_PKEY *subject_key,
@@ -11959,6 +12120,32 @@ TEST(X509Test, GetOCSP) {
   EXPECT_EQ(actual, expected);
 }
 
+// Test that the AuthorityInfoAccess `i2v` method can correctly append to a
+// non-empty list.
+TEST(X509Test, AuthorityInfoAccessI2V) {
+  UniquePtr<AUTHORITY_INFO_ACCESS> aia(sk_ACCESS_DESCRIPTION_new_null());
+  ASSERT_TRUE(aia);
+  UniquePtr<ACCESS_DESCRIPTION> ad(ACCESS_DESCRIPTION_new());
+  ASSERT_TRUE(ad);
+  ad->method = OBJ_nid2obj(NID_ad_OCSP);
+  GENERAL_NAME_free(ad->location);
+  ad->location = MakeGeneralName(GEN_URI, "http://ocsp.example").release();
+  ASSERT_TRUE(ad->location);
+  ASSERT_TRUE(PushToStack(aia.get(), std::move(ad)));
+
+  const X509V3_EXT_METHOD *method = X509V3_EXT_get_nid(NID_info_access);
+  ASSERT_TRUE(method);
+  UniquePtr<STACK_OF(CONF_VALUE)> values(
+      method->i2v(method, aia.get(), nullptr));
+  ASSERT_TRUE(values);
+  ASSERT_EQ(values.get(), method->i2v(method, aia.get(), values.get()));
+  ASSERT_EQ(2u, sk_CONF_VALUE_num(values.get()));
+  for (const CONF_VALUE *value : values.get()) {
+    EXPECT_STREQ("OCSP - URI", value->name);
+    EXPECT_STREQ("http://ocsp.example", value->value);
+  }
+}
+
 TEST_P(X509VerifyTest, PathLenConstraint) {
   struct CertChainItem {
     bool self_issued;
@@ -12103,6 +12290,15 @@ TEST_P(X509VerifyTest, PathLenConstraint) {
                           {/*self_issued=*/true, /*pathlen=*/1},
                           {/*self_issued=*/false, /*pathlen=*/1},
                           {/*self_issued=*/true, /*pathlen=*/1}}));
+
+  // Large path length constraints (including LONG_MAX) must not overflow when
+  // checked.
+  EXPECT_EQ(X509_V_OK, verify_chain({{/*self_issued=*/false, /*pathlen=*/0},
+                                     {/*self_issued=*/false, /*pathlen=*/0},
+                                     {/*self_issued=*/false,
+                                      /*pathlen=*/LONG_MAX},
+                                     {/*self_issued=*/true,
+                                      /*pathlen=*/LONG_MAX}}));
 }
 
 // Non-DER UTCTimes with timezone offsets are rejected in CRLs.
@@ -12993,21 +13189,24 @@ class X509VerifyMTCTest : public X509VerifyTest {
     };
   }
 
-  int VerifyMTC(X509 *mtc,
-                unsigned long flags = X509_V_FLAG_USE_MTC_DRAFT_PLANTS_07,
-                X509 *mtc_ca = nullptr) {
+  int VerifyMTC(
+      X509 *mtc, X509 *mtc_ca = nullptr,
+      std::function<void(X509_STORE_CTX *)> configure_callback = nullptr) {
     if (!mtc_ca) {
       mtc_ca = mtc_ca_cert_.get();
     }
     return Verify(
         mtc, /*roots=*/{mtc_ca}, /*intermediates=*/{},
         /*crls=*/{},
-        /*flags=*/flags,
+        /*flags=*/0,
         /*configure_callback=*/
-        [mtc_ca](X509_STORE_CTX *ctx) {
+        [mtc_ca, configure_callback](X509_STORE_CTX *ctx) {
           ASSERT_TRUE(X509_STORE_CTX_set_trust(ctx, X509_TRUST_SSL_SERVER));
           ASSERT_TRUE(
               X509_add1_trust_object(mtc_ca, OBJ_nid2obj(NID_server_auth)));
+          if (configure_callback) {
+            configure_callback(ctx);
+          }
         },
         /*time_posix=*/kVerifyMtcReferenceTime);
   }
@@ -13027,14 +13226,7 @@ INSTANTIATE_TEST_SUITE_P(/* no prefix */, X509VerifyMTCTest, testing::Bool());
 
 TEST_P(X509VerifyMTCTest, VerifyMTC) {
   for (X509 *mtc : GetValidTestMTCs()) {
-    EXPECT_EQ(X509_V_OK,
-              VerifyMTC(mtc, /*flags=*/X509_V_FLAG_USE_MTC_DRAFT_PLANTS_07));
-
-    // The flag is required to enable MTC verification.
-    EXPECT_EQ(X509_V_ERR_CERT_SIGNATURE_FAILURE, VerifyMTC(mtc, /*flags=*/0));
-    EXPECT_TRUE(ErrorEquals(ERR_get_error(), ERR_LIB_ASN1,
-                            ASN1_R_UNKNOWN_SIGNATURE_ALGORITHM));
-    ERR_clear_error();
+    EXPECT_EQ(X509_V_OK, VerifyMTC(mtc));
 
     // X509_verify does not work directly on MTCs.
     EXPECT_EQ(X509_verify(mtc, X509_get0_pubkey(mtc_ca_cert_.get())), 0);
@@ -13218,9 +13410,7 @@ TEST_P(X509VerifyMTCTest, InvalidMTCCANoExtension) {
   ASSERT_TRUE(ext);
 
   EXPECT_EQ(X509_V_ERR_CERT_SIGNATURE_FAILURE,
-            VerifyMTC(mtc_10_subtree_8_11_.get(),
-                      /*flags=*/X509_V_FLAG_USE_MTC_DRAFT_PLANTS_07,
-                      /*mtc_ca=*/bad_ca.get()));
+            VerifyMTC(mtc_10_subtree_8_11_.get(), /*mtc_ca=*/bad_ca.get()));
   EXPECT_TRUE(ErrorEquals(ERR_get_error(), ERR_LIB_ASN1,
                           ASN1_R_UNKNOWN_SIGNATURE_ALGORITHM));
 }
@@ -13237,9 +13427,7 @@ TEST_P(X509VerifyMTCTest, InvalidMTCCADeprecatedDraftVersion) {
   ASSERT_TRUE(mtc);
 
   EXPECT_EQ(X509_V_ERR_UNHANDLED_CRITICAL_EXTENSION,
-            VerifyMTC(mtc.get(),
-                      /*flags=*/X509_V_FLAG_USE_MTC_DRAFT_PLANTS_07,
-                      /*mtc_ca=*/bad_ca.get()));
+            VerifyMTC(mtc.get(), /*mtc_ca=*/bad_ca.get()));
 }
 
 // If the CA cert has the older draft version's OID, it is not recognized as an
@@ -13254,9 +13442,7 @@ TEST_P(X509VerifyMTCTest, InvalidMTCCAWrongExtensionOID) {
   ASSERT_TRUE(mtc);
 
   EXPECT_EQ(X509_V_ERR_UNHANDLED_CRITICAL_EXTENSION,
-            VerifyMTC(mtc.get(),
-                      /*flags=*/X509_V_FLAG_USE_MTC_DRAFT_PLANTS_07,
-                      /*mtc_ca=*/bad_ca.get()));
+            VerifyMTC(mtc.get(), /*mtc_ca=*/bad_ca.get()));
 }
 
 // If the CA's MTCCertificationAuthority extension is not marked critical,
@@ -13274,8 +13460,24 @@ TEST_P(X509VerifyMTCTest, InvalidMTCCAExtensionNotCritical) {
 
   EXPECT_EQ(X509_V_ERR_CERT_SIGNATURE_FAILURE,
             VerifyMTC(mtc_10_subtree_8_11_.get(),
-                      /*flags=*/X509_V_FLAG_USE_MTC_DRAFT_PLANTS_07,
                       /*mtc_ca=*/bad_ca_non_critical.get()));
+  EXPECT_TRUE(
+      ErrorEquals(ERR_get_error(), ERR_LIB_X509, X509_R_INVALID_MTC_CA));
+}
+
+// If the CA has more than one MTCCertificationAuthority extension, it is not a
+// valid MTC CA.
+TEST_P(X509VerifyMTCTest, InvalidMTCCADuplicateExtension) {
+  UniquePtr<X509> bad_ca(X509_dup(mtc_ca_cert_.get()));
+  ASSERT_TRUE(bad_ca);
+  int ext_index = X509_get_ext_by_NID(
+      bad_ca.get(), NID_pe_mtcCertificationAuthority_SHA256, -1);
+  ASSERT_GE(ext_index, 0);
+  ASSERT_TRUE(
+      X509_add_ext(bad_ca.get(), X509_get_ext(bad_ca.get(), ext_index), -1));
+
+  EXPECT_EQ(X509_V_ERR_CERT_SIGNATURE_FAILURE,
+            VerifyMTC(mtc_10_subtree_8_11_.get(), /*mtc_ca=*/bad_ca.get()));
   EXPECT_TRUE(
       ErrorEquals(ERR_get_error(), ERR_LIB_X509, X509_R_INVALID_MTC_CA));
 }
@@ -13302,9 +13504,7 @@ TEST_P(X509VerifyMTCTest, InvalidMTCCABadSubject) {
   ASSERT_TRUE(X509_set_issuer_name(mtc.get(), subject));
 
   EXPECT_EQ(X509_V_ERR_CERT_SIGNATURE_FAILURE,
-            VerifyMTC(mtc.get(),
-                      /*flags=*/X509_V_FLAG_USE_MTC_DRAFT_PLANTS_07,
-                      /*mtc_ca=*/bad_ca_no_trust_anchor.get()));
+            VerifyMTC(mtc.get(), /*mtc_ca=*/bad_ca_no_trust_anchor.get()));
   EXPECT_TRUE(
       ErrorEquals(ERR_get_error(), ERR_LIB_X509, X509_R_INVALID_MTC_CA));
 }
@@ -13319,9 +13519,7 @@ TEST_P(X509VerifyMTCTest, InvalidMTCCAExtensionTrailingData) {
   ASSERT_TRUE(mtc);
 
   EXPECT_EQ(X509_V_ERR_CERT_SIGNATURE_FAILURE,
-            VerifyMTC(mtc.get(),
-                      /*flags=*/X509_V_FLAG_USE_MTC_DRAFT_PLANTS_07,
-                      /*mtc_ca=*/bad_ca.get()));
+            VerifyMTC(mtc.get(), /*mtc_ca=*/bad_ca.get()));
   EXPECT_TRUE(ErrorEquals(ERR_get_error(), ERR_LIB_ASN1, ASN1_R_DECODE_ERROR));
 }
 
@@ -13335,9 +13533,33 @@ TEST_P(X509VerifyMTCTest, InvalidMTCCATrustAnchorIDTooLong) {
   ASSERT_TRUE(mtc);
 
   EXPECT_EQ(X509_V_ERR_CERT_SIGNATURE_FAILURE,
-            VerifyMTC(mtc.get(),
-                      /*flags=*/X509_V_FLAG_USE_MTC_DRAFT_PLANTS_07,
-                      /*mtc_ca=*/bad_ca.get()));
+            VerifyMTC(mtc.get(), /*mtc_ca=*/bad_ca.get()));
+  EXPECT_TRUE(
+      ErrorEquals(ERR_get_error(), ERR_LIB_X509, X509_R_INVALID_MTC_CA));
+}
+
+// The CA cosigner's signature algorithm may not use SHA-1, unless
+// X509_V_FLAG_ALLOW_SHA1 is set.
+TEST_P(X509VerifyMTCTest, SHA1CACosigner) {
+  UniquePtr<X509> ca = CertFromPEM(
+      GetTestData("crypto/x509/test/mtc/ca_sha1_cosigner/ca_cert.pem"));
+  ASSERT_TRUE(ca);
+
+  UniquePtr<X509> mtc = CertFromPEM(
+      GetTestData("crypto/x509/test/mtc/ca_sha1_cosigner/cert_1_0.pem"));
+  ASSERT_TRUE(mtc);
+
+  // X509_V_FLAG_ALLOW_SHA1 is currently set by default.
+  // TODO(crbug.com/461736992): Flip this when the default changes.
+  EXPECT_EQ(X509_V_OK, VerifyMTC(mtc.get(), /*mtc_ca=*/ca.get()));
+
+  EXPECT_EQ(X509_V_ERR_CERT_SIGNATURE_FAILURE,
+            VerifyMTC(mtc.get(), /*mtc_ca=*/ca.get(),
+                      /*configure_callback=*/[](X509_STORE_CTX *ctx) {
+                        X509_VERIFY_PARAM_clear_flags(
+                            X509_STORE_CTX_get0_param(ctx),
+                            X509_V_FLAG_ALLOW_SHA1);
+                      }));
   EXPECT_TRUE(
       ErrorEquals(ERR_get_error(), ERR_LIB_X509, X509_R_INVALID_MTC_CA));
 }

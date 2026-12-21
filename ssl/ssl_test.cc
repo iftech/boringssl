@@ -1485,6 +1485,22 @@ TEST(SSLTest, DefaultVersion) {
   ExpectDefaultVersion(DTLS1_2_VERSION, DTLS1_2_VERSION, &DTLSv1_2_method);
 }
 
+TEST(SSLTest, SessionCacheContext) {
+  bssl::UniquePtr<SSL_CTX> initial_ctx(SSL_CTX_new(TLS_method()));
+  ASSERT_TRUE(initial_ctx);
+  bssl::UniquePtr<SSL_CTX> current_ctx(SSL_CTX_new(TLS_method()));
+  ASSERT_TRUE(current_ctx);
+  bssl::UniquePtr<SSL> ssl(SSL_new(initial_ctx.get()));
+  ASSERT_TRUE(ssl);
+
+  EXPECT_EQ(initial_ctx.get(), SSL_get_SSL_CTX(ssl.get()));
+  EXPECT_EQ(initial_ctx.get(), SSL_get0_session_cache_context(ssl.get()));
+
+  ASSERT_EQ(current_ctx.get(), SSL_set_SSL_CTX(ssl.get(), current_ctx.get()));
+  EXPECT_EQ(current_ctx.get(), SSL_get_SSL_CTX(ssl.get()));
+  EXPECT_EQ(initial_ctx.get(), SSL_get0_session_cache_context(ssl.get()));
+}
+
 TEST(SSLTest, CipherProperties) {
   static const struct {
     uint16_t protocol_id;
@@ -2613,6 +2629,29 @@ TEST(SSLTest, ECHKeyConsistency) {
                                 key.get()));
   EXPECT_TRUE(ErrorsAreAndClear(
       {{ERR_LIB_SSL, SSL_R_ECH_SERVER_CONFIG_AND_PRIVATE_KEY_MISMATCH}}));
+
+  // Repeat with a P-384 key: matching config succeeds, while cross-KEM
+  // mismatches are rejected.
+  bssl::ScopedEVP_HPKE_KEY p384_key;
+  ASSERT_TRUE(
+      EVP_HPKE_KEY_generate(p384_key.get(), EVP_hpke_p384_hkdf_sha384()));
+  ECHConfigParams p384_params;
+  p384_params.key = p384_key.get();
+  ASSERT_TRUE(MakeECHConfig(&ech_config, p384_params));
+  EXPECT_TRUE(SSL_ECH_KEYS_add(keys.get(), /*is_retry_config=*/1,
+                               ech_config.data(), ech_config.size(),
+                               p384_key.get()));
+  EXPECT_FALSE(SSL_ECH_KEYS_add(keys.get(), /*is_retry_config=*/1,
+                                ech_config.data(), ech_config.size(),
+                                key.get()));
+  EXPECT_TRUE(ErrorsAreAndClear(
+      {{ERR_LIB_SSL, SSL_R_ECH_SERVER_CONFIG_AND_PRIVATE_KEY_MISMATCH}}));
+  ASSERT_TRUE(MakeECHConfig(&ech_config, params));
+  EXPECT_FALSE(SSL_ECH_KEYS_add(keys.get(), /*is_retry_config=*/1,
+                                ech_config.data(), ech_config.size(),
+                                p384_key.get()));
+  EXPECT_TRUE(ErrorsAreAndClear(
+      {{ERR_LIB_SSL, SSL_R_ECH_SERVER_CONFIG_AND_PRIVATE_KEY_MISMATCH}}));
 }
 
 // Test that `SSL_CTX_set1_ech_keys` fails when the config list
@@ -2675,6 +2714,22 @@ TEST(SSLTest, UnsupportedECHConfig) {
                                 key.get()));
   EXPECT_TRUE(
       ErrorsAreAndClear({{ERR_LIB_SSL, SSL_R_UNSUPPORTED_ECH_SERVER_CONFIG}}));
+
+  // HKDF-SHA384 remains rejected even for DHKEM(P-384, HKDF-SHA384).
+  bssl::ScopedEVP_HPKE_KEY p384_key;
+  ASSERT_TRUE(
+      EVP_HPKE_KEY_generate(p384_key.get(), EVP_hpke_p384_hkdf_sha384()));
+  ECHConfigParams p384_unsupported_kdf;
+  p384_unsupported_kdf.key = p384_key.get();
+  p384_unsupported_kdf.cipher_suites = {EVP_HPKE_HKDF_SHA384,
+                                        EVP_HPKE_AES_256_GCM};
+  ASSERT_TRUE(MakeECHConfig(&ech_config, p384_unsupported_kdf));
+  EXPECT_FALSE(SSL_ECH_KEYS_add(keys.get(), /*is_retry_config=*/1,
+                                ech_config.data(), ech_config.size(),
+                                p384_key.get()));
+  EXPECT_TRUE(
+      ErrorsAreAndClear({{ERR_LIB_SSL, SSL_R_UNSUPPORTED_ECH_SERVER_CONFIG}}));
+
   ECHConfigParams unsupported_aead;
   unsupported_aead.key = key.get();
   unsupported_aead.cipher_suites = {EVP_HPKE_HKDF_SHA256, 0xffff};
@@ -4219,18 +4274,17 @@ TEST(SSLTest, ClientHello) {
         0x0a, 0x00, 0x08, 0x00, 0x06, 0x00, 0x1d, 0x00, 0x17, 0x00, 0x18, 0x00,
         0x0b, 0x00, 0x02, 0x01, 0x00, 0x00, 0x23, 0x00, 0x00}},
       {TLS1_2_VERSION,
-       {0x16, 0x03, 0x01, 0x00, 0x80, 0x01, 0x00, 0x00, 0x7c, 0x03, 0x03, 0x00,
+       {0x16, 0x03, 0x01, 0x00, 0x7e, 0x01, 0x00, 0x00, 0x7a, 0x03, 0x03, 0x00,
         0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
         0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
         0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x1c, 0xcc, 0xa9,
         0xcc, 0xa8, 0xc0, 0x2b, 0xc0, 0x2f, 0xc0, 0x2c, 0xc0, 0x30, 0xc0, 0x09,
         0xc0, 0x13, 0xc0, 0x0a, 0xc0, 0x14, 0x00, 0x9c, 0x00, 0x9d, 0x00, 0x2f,
-        0x00, 0x35, 0x01, 0x00, 0x00, 0x37, 0x00, 0x17, 0x00, 0x00, 0xff, 0x01,
+        0x00, 0x35, 0x01, 0x00, 0x00, 0x35, 0x00, 0x17, 0x00, 0x00, 0xff, 0x01,
         0x00, 0x01, 0x00, 0x00, 0x0a, 0x00, 0x08, 0x00, 0x06, 0x00, 0x1d, 0x00,
         0x17, 0x00, 0x18, 0x00, 0x0b, 0x00, 0x02, 0x01, 0x00, 0x00, 0x23, 0x00,
-        0x00, 0x00, 0x0d, 0x00, 0x14, 0x00, 0x12, 0x04, 0x03, 0x08, 0x04, 0x04,
-        0x01, 0x05, 0x03, 0x08, 0x05, 0x05, 0x01, 0x08, 0x06, 0x06, 0x01, 0x02,
-        0x01}},
+        0x00, 0x00, 0x0d, 0x00, 0x12, 0x00, 0x10, 0x04, 0x03, 0x08, 0x04, 0x04,
+        0x01, 0x05, 0x03, 0x08, 0x05, 0x05, 0x01, 0x08, 0x06, 0x06, 0x01}},
       // TODO(davidben): Add a change detector for TLS 1.3 once the spec and our
       // implementation has settled enough that it won't change.
   };
@@ -9523,6 +9577,15 @@ TEST(SSLTest, BIO) {
     EXPECT_EQ(-1, ret);
     EXPECT_TRUE(BIO_should_write(client_bio.get()));
   }
+
+  // Flushing an SSL BIO whose underlying SSL has no write BIO should not crash.
+  bssl::UniquePtr<SSL> ssl_no_wbio(SSL_new(client_ctx.get()));
+  ASSERT_TRUE(ssl_no_wbio);
+  bssl::UniquePtr<BIO> bio_no_wbio(BIO_new(BIO_f_ssl()));
+  ASSERT_TRUE(bio_no_wbio);
+  ASSERT_EQ(1, BIO_set_ssl(bio_no_wbio.get(), ssl_no_wbio.get(), BIO_NOCLOSE));
+  EXPECT_EQ(0, BIO_flush(bio_no_wbio.get()));
+  EXPECT_FALSE(BIO_should_retry(bio_no_wbio.get()));
 }
 
 TEST(SSLTest, ALPNConfig) {
@@ -12084,6 +12147,73 @@ TEST(SSLTest, SessionCrossContextCache) {
   // This should fail because the session is already in ctx_a.
   // TODO(crbug.com/527997772): Remove this restriction.
   EXPECT_FALSE(SSL_CTX_add_session(ctx_b.get(), session.get()));
+}
+
+TEST(SSLTest, PSKClientCallbackMaxIdentityLen) {
+  UniquePtr<SSL_CTX> ctx(SSL_CTX_new(TLS_method()));
+  ASSERT_TRUE(ctx);
+  ASSERT_TRUE(SSL_CTX_set_max_proto_version(ctx.get(), TLS1_2_VERSION));
+  ASSERT_TRUE(SSL_CTX_set_cipher_list(ctx.get(), "PSK"));
+  SSL_CTX_set_psk_server_callback(
+      ctx.get(), [](SSL *, const char *, uint8_t *psk, unsigned) -> unsigned {
+        psk[0] = 1;
+        return 1;
+      });
+
+  struct TestCase {
+    size_t identity_len;
+    bool has_nul_terminator;
+    bool expect_success;
+  } kTestCases[] = {
+      // `max_identity_len` is `PSK_MAX_IDENTITY_LEN + 1` (including the NUL
+      // terminator), so an identity of `PSK_MAX_IDENTITY_LEN` bytes succeeds.
+      {PSK_MAX_IDENTITY_LEN, true, true},
+      // Callbacks that write `PSK_MAX_IDENTITY_LEN` bytes without writing a NUL
+      // terminator succeed because the buffer is zero-initialized.
+      {PSK_MAX_IDENTITY_LEN, false, true},
+      // Callbacks that treat `max_identity_len` as excluding the NUL terminator
+      // (writing `max_identity_len` bytes plus a NUL at
+      // `identity[max_identity_len]`) must not overflow the buffer and must
+      // fail cleanly.
+      {PSK_MAX_IDENTITY_LEN + 1, true, false},
+      // Callbacks that fill `max_identity_len` bytes without a NUL terminator
+      // must also fail cleanly without reading out of bounds.
+      {PSK_MAX_IDENTITY_LEN + 1, false, false},
+  };
+
+  SSL_CTX_set_psk_client_callback(
+      ctx.get(),
+      [](SSL *ssl, const char *, char *identity, unsigned max_identity_len,
+         uint8_t *psk, unsigned) -> unsigned {
+        const TestCase *t = static_cast<const TestCase *>(
+            SSL_CTX_get_app_data(SSL_get_SSL_CTX(ssl)));
+        EXPECT_EQ(max_identity_len,
+                  static_cast<unsigned>(PSK_MAX_IDENTITY_LEN + 1));
+        OPENSSL_memset(identity, 'a', t->identity_len);
+        if (t->has_nul_terminator) {
+          identity[t->identity_len] = '\0';
+        }
+        psk[0] = 1;
+        return 1;
+      });
+
+  for (TestCase &t : kTestCases) {
+    ASSERT_TRUE(SSL_CTX_set_app_data(ctx.get(), &t));
+    UniquePtr<SSL> client, server;
+    if (t.expect_success) {
+      ASSERT_TRUE(
+          ConnectClientAndServer(&client, &server, ctx.get(), ctx.get()));
+      const std::string expected_a(PSK_MAX_IDENTITY_LEN, 'a');
+      EXPECT_STREQ(SSL_get_psk_identity(client.get()), expected_a.c_str());
+      EXPECT_STREQ(SSL_get_psk_identity(server.get()), expected_a.c_str());
+    } else {
+      EXPECT_FALSE(
+          ConnectClientAndServer(&client, &server, ctx.get(), ctx.get()));
+      EXPECT_TRUE(ErrorEquals(ERR_get_error(), ERR_LIB_SSL,
+                              SSL_R_DATA_LENGTH_TOO_LONG));
+      EXPECT_EQ(0u, ERR_get_error());
+    }
+  }
 }
 
 }  // namespace

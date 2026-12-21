@@ -2523,26 +2523,6 @@ class MtcCosignersPathBuilderDelegate : public CertPathBuilderDelegateBase {
   std::map<std::vector<uint8_t>, MTCCosigner> cosigners_;
 };
 
-// A delegate that overrides the deprecated
-// `IsCosignatureVerificationResultAcceptable` instead of
-// `IsMTCCosignatureVerificationResultAcceptable`.
-class DeprecatedMtcCosignersPathBuilderDelegate
-    : public CertPathBuilderDelegateBase {
- public:
-  void CheckPathAfterVerification(const CertPathBuilder& path_builder,
-                                  CertPathBuilderResultPath* path) override {}
-
-  std::optional<MTCCosigner> GetMTCCosigner(
-      Span<const uint8_t> cosigner_id) override {
-    return std::nullopt;
-  }
-
-  MOCK_METHOD(bool, IsCosignatureVerificationResultAcceptable,
-              (const MTCAnchor* mtc_anchor,
-               std::vector<std::vector<uint8_t>> valid_additional_cosigners),
-              (override));
-};
-
 // Matches a `const MTCAnchor*` for the MTC CA certificate `expected_cert`.
 MATCHER_P(IsMTCAnchorFor, expected_cert, "") {
   return arg != nullptr && arg->AsCert().get() == expected_cert;
@@ -2559,15 +2539,6 @@ class PathBuilderMTCTest : public PathBuilderSimpleChainTest {
     return "K/o/0tKQMz/Qdk+F3U9ViXjhYBCgb675l9vH7atcQxQ=";
   }
 
-  std::shared_ptr<const MTCAnchor> CreateMTCAnchor(
-      Span<const uint8_t> ca_id, SignatureAlgorithm ca_signature_algorithm,
-      UniquePtr<CRYPTO_BUFFER> ca_key,
-      std::vector<LogTrustedSubtrees> log_trusted_subtrees) const {
-    return MTCAnchor::CreatePlants07(ca_id, ca_signature_algorithm,
-                                     std::move(ca_key),
-                                     std::move(log_trusted_subtrees));
-  }
-
   ::testing::AssertionResult ReadMTCTestCert(
       const std::string &file_name,
       std::shared_ptr<const ParsedCertificate> *result) const {
@@ -2577,7 +2548,7 @@ class PathBuilderMTCTest : public PathBuilderSimpleChainTest {
   void SetUp() override {
     PathBuilderSimpleChainTest::SetUp();
 
-    // Set up the MTCAnchor.
+    // Set up the MTC CA certificates and trust.
     std::string subtree_hash;
     ASSERT_TRUE(
         string_util::Base64Decode(ExpectedSubtreeHashBase64(), &subtree_hash));
@@ -2610,27 +2581,16 @@ class PathBuilderMTCTest : public PathBuilderSimpleChainTest {
         ExportPublicKeyFromSeed(kCaPrivateKeySeed2);
     ASSERT_TRUE(spki2);
 
-    mtc_anchor_ = CreateMTCAnchor(MakeSpan(kCaId), SignatureAlgorithm::kMldsa44,
-                                  UpRef(spki), subtrees);
-    ASSERT_TRUE(mtc_anchor_);
+    ca_cert_ = MakeMtcCaCertificate(MakeSpan(kCaId),
+                                    SignatureAlgorithm::kMldsa44, spki.get());
+    ASSERT_TRUE(ca_cert_);
+    ca_cert_wrong_key_ = MakeMtcCaCertificate(
+        MakeSpan(kCaId), SignatureAlgorithm::kMldsa44, spki2.get());
+    ASSERT_TRUE(ca_cert_wrong_key_);
 
-    mtc_anchor_wrong_key_ = CreateMTCAnchor(
-        MakeSpan(kCaId), SignatureAlgorithm::kMldsa44, UpRef(spki2), subtrees);
-    ASSERT_TRUE(mtc_anchor_wrong_key_);
-
-    mtc_anchor_wrong_subtree_hash_ = CreateMTCAnchor(
-        MakeSpan(kCaId), SignatureAlgorithm::kMldsa44, UpRef(spki), subtrees2);
-    ASSERT_TRUE(mtc_anchor_wrong_subtree_hash_);
-
-    mtc_anchor_no_subtrees_ =
-        CreateMTCAnchor(MakeSpan(kCaId), SignatureAlgorithm::kMldsa44,
-                        UpRef(spki), std::vector<LogTrustedSubtrees>());
-    ASSERT_TRUE(mtc_anchor_no_subtrees_);
-
-    mtc_anchor_no_subtrees_wrong_key_ =
-        CreateMTCAnchor(MakeSpan(kCaId), SignatureAlgorithm::kMldsa44,
-                        UpRef(spki2), std::vector<LogTrustedSubtrees>());
-    ASSERT_TRUE(mtc_anchor_no_subtrees_wrong_key_);
+    trust_with_subtrees_ = MakeMtcCaTrust(subtrees);
+    trust_wrong_subtree_hash_ = MakeMtcCaTrust(subtrees2);
+    trust_no_subtrees_ = MakeMtcCaTrust({});
   }
 
   CertPathBuilder::Result RunPathBuilder(
@@ -2654,11 +2614,16 @@ class PathBuilderMTCTest : public PathBuilderSimpleChainTest {
     return path_builder.Run();
   }
 
-  std::shared_ptr<const MTCAnchor> mtc_anchor_;
-  std::shared_ptr<const MTCAnchor> mtc_anchor_wrong_key_;
-  std::shared_ptr<const MTCAnchor> mtc_anchor_wrong_subtree_hash_;
-  std::shared_ptr<const MTCAnchor> mtc_anchor_no_subtrees_;
-  std::shared_ptr<const MTCAnchor> mtc_anchor_no_subtrees_wrong_key_;
+  // MTC CA certificates whose key does and does not match the key that
+  // cosigned the test certificates.
+  std::shared_ptr<const ParsedCertificate> ca_cert_;
+  std::shared_ptr<const ParsedCertificate> ca_cert_wrong_key_;
+
+  // MTC CA trust with the trusted subtree for the test certificates, with that
+  // subtree but the wrong hash, and with no trusted subtrees.
+  CertificateTrust trust_with_subtrees_;
+  CertificateTrust trust_wrong_subtree_hash_;
+  CertificateTrust trust_no_subtrees_;
 };
 
 TEST_F(PathBuilderMTCTest, Verification) {
@@ -2668,26 +2633,25 @@ TEST_F(PathBuilderMTCTest, Verification) {
   ASSERT_TRUE(ReadMTCTestCert("mtc-leaf-standalone.pem", &standalone_leaf));
 
   TrustStoreInMemory trust_store_with_subtrees;
-  ASSERT_TRUE(trust_store_with_subtrees.AddMTCTrustAnchor(mtc_anchor_));
+  trust_store_with_subtrees.AddCertificate(ca_cert_, trust_with_subtrees_);
   TrustStoreInMemory trust_store_with_subtrees_wrong_key;
-  ASSERT_TRUE(trust_store_with_subtrees_wrong_key.AddMTCTrustAnchor(
-      mtc_anchor_wrong_key_));
+  trust_store_with_subtrees_wrong_key.AddCertificate(ca_cert_wrong_key_,
+                                                     trust_with_subtrees_);
   TrustStoreInMemory trust_store_wrong_subtreehash;
-  ASSERT_TRUE(trust_store_wrong_subtreehash.AddMTCTrustAnchor(
-      mtc_anchor_wrong_subtree_hash_));
+  trust_store_wrong_subtreehash.AddCertificate(ca_cert_,
+                                               trust_wrong_subtree_hash_);
 
   TrustStoreInMemory trust_store_no_subtrees;
-  ASSERT_TRUE(
-      trust_store_no_subtrees.AddMTCTrustAnchor(mtc_anchor_no_subtrees_));
+  trust_store_no_subtrees.AddCertificate(ca_cert_, trust_no_subtrees_);
   TrustStoreInMemory trust_store_no_subtrees_wrong_key;
-  ASSERT_TRUE(trust_store_no_subtrees_wrong_key.AddMTCTrustAnchor(
-      mtc_anchor_no_subtrees_wrong_key_));
+  trust_store_no_subtrees_wrong_key.AddCertificate(ca_cert_wrong_key_,
+                                                   trust_no_subtrees_);
 
   MTCCosignerNotCalledPathBuilderDelegate mtc_cosigner_not_called_delegate;
   StrictMock<MtcCosignersPathBuilderDelegate> no_cosigners_delegate;
   EXPECT_CALL(no_cosigners_delegate,
-              IsMTCCosignatureVerificationResultAcceptable(
-                  Ref(*mtc_anchor_no_subtrees_->AsCert()), ElementsAre()))
+              IsMTCCosignatureVerificationResultAcceptable(Ref(*ca_cert_),
+                                                           ElementsAre()))
       .WillRepeatedly(Return(true));
 
   // Signatureless cert should be valid when verified against the anchor
@@ -2697,6 +2661,14 @@ TEST_F(PathBuilderMTCTest, Verification) {
       RunPathBuilder(signatureless_leaf, &trust_store_with_subtrees, nullptr,
                      &mtc_cosigner_not_called_delegate);
   EXPECT_TRUE(result.HasValidPath());
+  // The result path exposes the MTC CA certificate through GetTrustedCert().
+  {
+    const CertPathBuilderResultPath* path = result.GetBestValidPath();
+    ASSERT_TRUE(path);
+    EXPECT_EQ(path->GetTrustedCert(), ca_cert_.get());
+    EXPECT_EQ(path->last_cert_trust.trusted_subtrees,
+              trust_with_subtrees_.trusted_subtrees);
+  }
   result =
       RunPathBuilder(signatureless_leaf, &trust_store_with_subtrees_wrong_key,
                      nullptr, &mtc_cosigner_not_called_delegate);
@@ -2829,11 +2801,10 @@ TEST_F(PathBuilderMTCTest, CosignatureVerification) {
                                      kCosignerId2 + sizeof(kCosignerId2));
 
   TrustStoreInMemory trust_store_no_subtrees;
-  ASSERT_TRUE(
-      trust_store_no_subtrees.AddMTCTrustAnchor(mtc_anchor_no_subtrees_));
+  trust_store_no_subtrees.AddCertificate(ca_cert_, trust_no_subtrees_);
   TrustStoreInMemory trust_store_no_subtrees_wrong_key;
-  ASSERT_TRUE(trust_store_no_subtrees_wrong_key.AddMTCTrustAnchor(
-      mtc_anchor_no_subtrees_wrong_key_));
+  trust_store_no_subtrees_wrong_key.AddCertificate(ca_cert_wrong_key_,
+                                                   trust_no_subtrees_);
 
   std::shared_ptr<const ParsedCertificate> standalone_leaf_3_cosigners;
   ASSERT_TRUE(ReadMTCTestCert("mtc-leaf-standalone-3cosigners.pem",
@@ -2856,8 +2827,7 @@ TEST_F(PathBuilderMTCTest, CosignatureVerification) {
     // return the valid cosigner ids.
     EXPECT_CALL(cosigners_delegate,
                 IsMTCCosignatureVerificationResultAcceptable(
-                    Ref(*mtc_anchor_no_subtrees_->AsCert()),
-                    ElementsAre(cosigner_id_1, cosigner_id_2)))
+                    Ref(*ca_cert_), ElementsAre(cosigner_id_1, cosigner_id_2)))
         .WillOnce(Return(true));
     result =
         RunPathBuilder(standalone_leaf_3_cosigners, &trust_store_no_subtrees,
@@ -2903,8 +2873,8 @@ TEST_F(PathBuilderMTCTest, CosignatureVerification) {
     // If the CA key is correct but the cosigners fail to validate, it should
     // be called with empty valid cosigners list:
     EXPECT_CALL(wrong_cosigner_keys_delegate,
-                IsMTCCosignatureVerificationResultAcceptable(
-                    Ref(*mtc_anchor_no_subtrees_->AsCert()), ElementsAre()))
+                IsMTCCosignatureVerificationResultAcceptable(Ref(*ca_cert_),
+                                                             ElementsAre()))
         .WillOnce(Return(true));
     result =
         RunPathBuilder(standalone_leaf_3_cosigners, &trust_store_no_subtrees,
@@ -2929,8 +2899,7 @@ TEST_F(PathBuilderMTCTest, CosignatureVerification) {
     // list:
     EXPECT_CALL(wrong_ca1_cosigner_key_delegate,
                 IsMTCCosignatureVerificationResultAcceptable(
-                    Ref(*mtc_anchor_no_subtrees_->AsCert()),
-                    ElementsAre(cosigner_id_2)))
+                    Ref(*ca_cert_), ElementsAre(cosigner_id_2)))
         .WillOnce(Return(true));
     result =
         RunPathBuilder(standalone_leaf_3_cosigners, &trust_store_no_subtrees,
@@ -2954,8 +2923,7 @@ TEST_F(PathBuilderMTCTest, CosignatureVerification) {
     // fail.
     EXPECT_CALL(rejecting_delegate,
                 IsMTCCosignatureVerificationResultAcceptable(
-                    Ref(*mtc_anchor_no_subtrees_->AsCert()),
-                    ElementsAre(cosigner_id_1, cosigner_id_2)))
+                    Ref(*ca_cert_), ElementsAre(cosigner_id_1, cosigner_id_2)))
         .WillOnce(Return(false));
     result =
         RunPathBuilder(standalone_leaf_3_cosigners, &trust_store_no_subtrees,
@@ -2967,34 +2935,12 @@ TEST_F(PathBuilderMTCTest, CosignatureVerification) {
   }
 }
 
-// Tests that a delegate that overrides the deprecated
-// `IsCosignatureVerificationResultAcceptable` is still called.
-TEST_F(PathBuilderMTCTest, DeprecatedCosignatureVerificationResultAcceptable) {
-  TrustStoreInMemory trust_store;
-  ASSERT_TRUE(trust_store.AddMTCTrustAnchor(mtc_anchor_no_subtrees_));
-  std::shared_ptr<const ParsedCertificate> standalone_leaf;
-  ASSERT_TRUE(ReadMTCTestCert("mtc-leaf-standalone.pem", &standalone_leaf));
-
-  for (bool acceptable : {true, false}) {
-    SCOPED_TRACE(acceptable);
-    StrictMock<DeprecatedMtcCosignersPathBuilderDelegate> delegate;
-    EXPECT_CALL(delegate,
-                IsCosignatureVerificationResultAcceptable(
-                    IsMTCAnchorFor(mtc_anchor_no_subtrees_->AsCert().get()),
-                    ElementsAre()))
-        .WillOnce(Return(acceptable));
-    CertPathBuilder::Result result =
-        RunPathBuilder(standalone_leaf, &trust_store, nullptr, &delegate);
-    EXPECT_EQ(result.HasValidPath(), acceptable);
-  }
-}
-
 TEST_F(PathBuilderMTCTest, CheckPathAfterVerification) {
   // Set up MTC leaf and its trust anchor.
   std::shared_ptr<const ParsedCertificate> mtc_leaf;
   ASSERT_TRUE(ReadMTCTestCert("mtc-leaf.pem", &mtc_leaf));
   TrustStoreInMemory in_memory;
-  ASSERT_TRUE(in_memory.AddMTCTrustAnchor(mtc_anchor_));
+  in_memory.AddCertificate(ca_cert_, trust_with_subtrees_);
 
   // Check that the path is valid with no delegate.
   CertPathBuilder::Result result =
@@ -3041,7 +2987,7 @@ TEST_F(PathBuilderMTCTest, PathLength) {
   // Test that verifying ica (as a leaf) succeeds using the MTC trust anchor.
   {
     TrustStoreInMemory in_memory;
-    ASSERT_TRUE(in_memory.AddMTCTrustAnchor(mtc_anchor_));
+    in_memory.AddCertificate(ca_cert_, trust_with_subtrees_);
     CertPathBuilder::Result result =
         RunPathBuilder(ica, &in_memory, nullptr, nullptr);
     EXPECT_TRUE(result.HasValidPath());
@@ -3050,7 +2996,7 @@ TEST_F(PathBuilderMTCTest, PathLength) {
   // Test that verifying leaf fails when using the MTC trust anchor.
   {
     TrustStoreInMemory in_memory;
-    ASSERT_TRUE(in_memory.AddMTCTrustAnchor(mtc_anchor_));
+    in_memory.AddCertificate(ca_cert_, trust_with_subtrees_);
     CertIssuerSourceStatic intermediates;
     intermediates.AddCert(ica);
     CertPathBuilder::Result result =
@@ -3063,29 +3009,25 @@ TEST_F(PathBuilderMTCTest, PathLength) {
     ASSERT_EQ(3u, path.certs.size());
     EXPECT_EQ(leaf, path.certs[0]);
     EXPECT_EQ(ica, path.certs[1]);
-    EXPECT_EQ(mtc_anchor_->AsCert(), path.certs[2]);
+    EXPECT_EQ(ca_cert_, path.certs[2]);
     EXPECT_TRUE(path.errors.ContainsError(cert_errors::kMaxPathLengthViolated));
   }
 }
 
-// Tests that a standalone MTC is rejected if the MTC anchor's cosigner
+// Tests that a standalone MTC is rejected if the MTC CA certificate's cosigner
 // algorithm is unsupported.
 TEST_F(PathBuilderMTCTest, UnsupportedCaSignatureAlgorithm) {
   // The MTC CA cosigner key is Ed25519, which is unsupported.
   std::shared_ptr<const ParsedCertificate> ca_cert =
       ReadCryptoX509MTCTestCert("ca_unknown_sigalg/ca_cert.pem");
   ASSERT_TRUE(ca_cert);
-  std::optional<MTCAnchor> anchor =
-      MTCAnchor::Create(ca_cert, CertificateTrust::ForTrustAnchor());
-  ASSERT_TRUE(anchor);
-  EXPECT_FALSE(anchor->ca_signature_algorithm());
+  ASSERT_TRUE(ca_cert->mtc_ca_info());
   std::shared_ptr<const ParsedCertificate> leaf =
       ReadCryptoX509MTCTestCert("ca_unknown_sigalg/cert_1_0.pem");
   ASSERT_TRUE(leaf);
 
   TrustStoreInMemory in_memory;
-  ASSERT_TRUE(in_memory.AddMTCTrustAnchor(
-      std::make_shared<MTCAnchor>(*std::move(anchor))));
+  in_memory.AddTrustAnchor(ca_cert);
   CertPathBuilder::Result result =
       RunPathBuilder(leaf, &in_memory, nullptr, nullptr);
   EXPECT_FALSE(result.HasValidPath());
@@ -3097,6 +3039,49 @@ TEST_F(PathBuilderMTCTest, UnsupportedCaSignatureAlgorithm) {
   ASSERT_TRUE(leaf_errors) << path.errors.ToDebugString(path.certs);
   EXPECT_TRUE(leaf_errors->ContainsError(cert_errors::kVerifySignedDataFailed))
       << path.errors.ToDebugString(path.certs);
+}
+
+TEST_F(PathBuilderMTCTest, EntryExtensions) {
+  std::shared_ptr<const ParsedCertificate> ca_cert =
+      ReadCryptoX509MTCTestCert("ca_cert.pem");
+  ASSERT_TRUE(ca_cert);
+  ASSERT_TRUE(ca_cert->mtc_ca_info());
+  TrustStoreInMemory in_memory;
+  in_memory.AddTrustAnchor(ca_cert);
+
+  // Well-formed extensions of unrecognized types are ignored.
+  {
+    std::shared_ptr<const ParsedCertificate> leaf =
+        ReadCryptoX509MTCTestCert("cert_34_0.pem");
+    ASSERT_TRUE(leaf);
+    MtcCosignersPathBuilderDelegate delegate;
+    EXPECT_CALL(delegate, IsMTCCosignatureVerificationResultAcceptable(
+                              Ref(*ca_cert), ElementsAre()))
+        .WillOnce(Return(true));
+    CertPathBuilder::Result result =
+        RunPathBuilder(leaf, &in_memory, nullptr, &delegate);
+    EXPECT_TRUE(result.HasValidPath());
+  }
+
+  for (const char *file_name : {"cert_35_0.pem" /* truncated extensions */,
+                                "cert_36_0.pem" /* duplicate extensions */,
+                                "cert_37_0.pem" /* misordered extensions */}) {
+    SCOPED_TRACE(file_name);
+    std::shared_ptr<const ParsedCertificate> leaf =
+        ReadCryptoX509MTCTestCert(file_name);
+    ASSERT_TRUE(leaf);
+    StrictMock<MtcCosignersPathBuilderDelegate> delegate;
+    CertPathBuilder::Result result =
+        RunPathBuilder(leaf, &in_memory, nullptr, &delegate);
+    EXPECT_FALSE(result.HasValidPath());
+    const auto &path = *result.GetBestPathPossiblyInvalid();
+    ASSERT_EQ(2u, path.certs.size());
+    EXPECT_EQ(leaf, path.certs[0]);
+    EXPECT_EQ(ca_cert, path.certs[1]);
+    EXPECT_TRUE(path.errors.GetErrorsForCert(0)->ContainsError(
+        cert_errors::kVerifySignedDataFailed))
+        << path.errors.ToDebugString(path.certs);
+  }
 }
 
 TEST(PathBuilderPrioritizationTest, DatePrioritization) {

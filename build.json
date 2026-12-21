@@ -64,6 +64,7 @@
             "crypto/fipsmodule/ec/oct.cc.inc",
             "crypto/fipsmodule/ec/p256-nistz.cc.inc",
             "crypto/fipsmodule/ec/p256.cc.inc",
+            "crypto/fipsmodule/ec/p384-nistz.cc.inc",
             "crypto/fipsmodule/ec/scalar.cc.inc",
             "crypto/fipsmodule/ec/simple.cc.inc",
             "crypto/fipsmodule/ec/simple_mul.cc.inc",
@@ -130,6 +131,9 @@
             },
             {
                 "src": "crypto/fipsmodule/ec/asm/p256-armv8-asm.pl"
+            },
+            {
+                "src": "crypto/fipsmodule/ec/asm/p384-armv8-asm.pl"
             },
             {
                 "src": "crypto/fipsmodule/sha/asm/sha1-armv8.pl"
@@ -238,6 +242,9 @@
             },
             {
                 "src": "crypto/fipsmodule/ec/asm/p256-x86_64-asm.pl"
+            },
+            {
+                "src": "crypto/fipsmodule/ec/asm/p384-x86_64-asm.pl"
             },
             {
                 "src": "crypto/fipsmodule/rand/asm/rdrand-x86_64.pl"
@@ -359,6 +366,7 @@
             "crypto/dh/dh_asn1.cc",
             "crypto/dh/params.cc",
             "crypto/digest/digest_extra.cc",
+            "crypto/digest/p_keccak.cc",
             "crypto/dsa/dsa.cc",
             "crypto/dsa/dsa_asn1.cc",
             "crypto/ec/ec_asn1.cc",
@@ -378,7 +386,6 @@
             "crypto/evp/p_ec.cc",
             "crypto/evp/p_ed25519.cc",
             "crypto/evp/p_hkdf.cc",
-            "crypto/evp/p_keccak.cc",
             "crypto/evp/p_mldsa.cc",
             "crypto/evp/p_mlkem.cc",
             "crypto/evp/p_rsa.cc",
@@ -393,7 +400,6 @@
             "crypto/fipsmodule/fips_shared_support.cc",
             "crypto/fuzzer_mode.cc",
             "crypto/hpke/hpke.cc",
-            "crypto/hrss/hrss.cc",
             "crypto/lhash/lhash.cc",
             "crypto/md4/md4.cc",
             "crypto/md5/md5.cc",
@@ -645,6 +651,8 @@
             "crypto/fipsmodule/ec/p256-nistz-table.h",
             "crypto/fipsmodule/ec/p256-nistz.h",
             "crypto/fipsmodule/ec/p256_table.h",
+            "crypto/fipsmodule/ec/p384-nistz-table.h",
+            "crypto/fipsmodule/ec/p384-nistz.h",
             "crypto/fipsmodule/ecdsa/internal.h",
             "crypto/fipsmodule/entropy/internal.h",
             "crypto/fipsmodule/keccak/internal.h",
@@ -659,7 +667,6 @@
             "crypto/fipsmodule/slhdsa/thash.h",
             "crypto/fipsmodule/slhdsa/wots.h",
             "crypto/fipsmodule/tls/internal.h",
-            "crypto/hrss/internal.h",
             "crypto/bcm_support.h",
             "crypto/internal.h",
             "crypto/lhash/internal.h",
@@ -696,7 +703,6 @@
         ],
         "asm": [
             "crypto/curve25519/asm/x25519-asm-arm.S",
-            "crypto/hrss/asm/poly_rq_mul.S",
             "crypto/poly1305/poly1305_arm_asm.S",
             "third_party/fiat/asm/fiat_curve25519_adx_mul.S",
             "third_party/fiat/asm/fiat_curve25519_adx_square.S"
@@ -1003,6 +1009,7 @@
             "crypto/fipsmodule/ec/ec_test.cc",
             "crypto/fipsmodule/ec/p256-nistz_test.cc",
             "crypto/fipsmodule/ec/p256_test.cc",
+            "crypto/fipsmodule/ec/p384-nistz_test.cc",
             "crypto/fipsmodule/ecdsa/ecdsa_test.cc",
             "crypto/fipsmodule/entropy/jitter_test.cc",
             "crypto/fipsmodule/hkdf/hkdf_test.cc",
@@ -1012,7 +1019,6 @@
             "crypto/fipsmodule/sha/sha_test.cc",
             "crypto/hmac/hmac_test.cc",
             "crypto/hpke/hpke_test.cc",
-            "crypto/hrss/hrss_test.cc",
             "crypto/impl_dispatch_test.cc",
             "crypto/lhash/lhash_test.cc",
             "crypto/md5/md5_test.cc",
@@ -1060,7 +1066,9 @@
             "crypto/fipsmodule/cmac/cavp_aes192_cmac_tests.txt",
             "crypto/fipsmodule/cmac/cavp_aes256_cmac_tests.txt",
             "crypto/fipsmodule/ec/ec_scalar_base_mult_tests.txt",
+            "crypto/fipsmodule/ec/ec_scalar_inv_tests.txt",
             "crypto/fipsmodule/ec/p256-nistz_tests.txt",
+            "crypto/fipsmodule/ec/p384-nistz_tests.txt",
             "crypto/fipsmodule/ecdsa/ecdsa_sign_tests.txt",
             "crypto/fipsmodule/ecdsa/ecdsa_verify_tests.txt",
             "crypto/fipsmodule/keccak/keccak_tests.txt",
@@ -1190,6 +1198,7 @@
     "decrepit_test": {
         "srcs": [
             "crypto/test/gtest_main.cc",
+            "decrepit/bio/base64_bio_test.cc",
             "decrepit/blowfish/blowfish_test.cc",
             "decrepit/cast/cast_test.cc",
             "decrepit/cfb/cfb_test.cc",
@@ -1244,7 +1253,6 @@
             "bench/ecdsa.cc",
             "bench/hash.cc",
             "bench/hash_to_curve.cc",
-            "bench/hrss.cc",
             "bench/main.cc",
             "bench/mldsa.cc",
             "bench/mlkem.cc",
@@ -1279,12 +1287,33 @@
     "rust_bssl_x509": {
         "srcs": [
             "rust/bssl-x509/src/*.rs"
+        ],
+        "data": [
+            "rust/bssl-x509/src/tests/*"
+        ]
+    },
+    "rust_bssl_tls": {
+        "srcs": [
+            "rust/bssl-tls/src/*.rs",
+            "rust/bssl-tls/src/*/*.rs",
+            "rust/bssl-tls/src/*/*/*.rs"
         ]
     },
     "rust_bssl_tls_tokio": {
         "srcs": [
             "rust/bssl-tls-tokio/src/*.rs",
             "rust/bssl-tls-tokio/src/*/*.rs"
+        ]
+    },
+    "rust_bssl_rustls_adapters": {
+        "srcs": [
+            "rust/bssl-rustls-adapters/src/*.rs",
+            "rust/bssl-rustls-adapters/src/*/*.rs"
+        ]
+    },
+    "rust_test": {
+        "data": [
+            "rust/test-data/*"
         ]
     },
     "modulewrapper": {
